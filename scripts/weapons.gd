@@ -50,12 +50,6 @@ static func build(id: String, layer := 1) -> Node3D:
 	var muzzle_z := -0.9
 	var muzzle_y := 0.02
 
-	var steel := Mats.flat(Color(0.1, 0.1, 0.11), 0.4, 0.85)
-	var black := Mats.flat(Color(0.05, 0.05, 0.055), 0.55, 0.3)
-	var wood := Mats.flat(Color(0.38, 0.19, 0.07), 0.55, 0.0)
-	var bake := Mats.flat(Color(0.3, 0.1, 0.04), 0.5, 0.0)
-	var muzzle_z := -0.9
-	var muzzle_y := 0.02
 	match id:
 		"ak47":
 			# Стальная ствольная коробка, крышка, деревянное цевьё и приклад.
