@@ -38,6 +38,7 @@ var speed_h := 0.0
 var cap: CollisionShape3D
 var cap_shape: CapsuleShape3D
 var step_t := 0.0
+var step_count := 0
 var shots_fired := 0
 var skin_col := Color(0.8, 0.6, 0.45)
 var dmg_mul := 1.0        # множитель урона стрелка (у ботов < 1)
@@ -477,7 +478,7 @@ func start_reload() -> void:
 		return
 	reloading = true
 	reload_t = float(d["reload"])
-	Sfx.play3d(game, "click", global_position + Vector3(0, 1.2, 0), -6.0, 30.0, 5.0)
+	Sfx.play3d(game, "reload_out", global_position + Vector3(0, 1.2, 0), -5.0, 38.0, 6.0)
 
 
 func _finish_reload() -> void:
@@ -487,7 +488,7 @@ func _finish_reload() -> void:
 	var take := mini(need, int(reserve[id]))
 	ammo[id] += take
 	reserve[id] -= take
-	Sfx.play3d(game, "click", global_position + Vector3(0, 1.2, 0), -4.0, 30.0, 5.0)
+	Sfx.play3d(game, "reload_in", global_position + Vector3(0, 1.2, 0), -3.0, 42.0, 6.0)
 
 
 func apply_motion(delta: float, wish: Vector3, spd: float, accel := 45.0) -> void:
@@ -527,8 +528,13 @@ func animate(delta: float) -> void:
 	if is_on_floor() and speed_h > 1.5:
 		step_t -= delta * speed_h
 		if step_t <= 0.0:
-			step_t = 2.1
-			Sfx.play3d(game, "step", global_position, -8.0 if not is_player else -14.0, 25.0, 4.0)
+			step_t = 2.0 if speed_h > 4.5 else 2.55
+			step_count += 1
+			var footstep := "step_heavy" if speed_h > 4.5 else ("step_soft" if crouch_t > 0.5 else "step")
+			var step_volume := -6.5 if not is_player else -11.0
+			Sfx.play3d(game, footstep, global_position + Vector3(0, 0.04, 0), step_volume, 30.0, 5.0)
+			if step_count % 5 == 0:
+				Sfx.play3d(game, "gear", global_position + Vector3(0, 1.0, 0), -19.0, 12.0, 4.0)
 
 
 func try_fire(origin: Vector3, dir: Vector3, spread_mul := 1.0) -> bool:
@@ -536,7 +542,10 @@ func try_fire(origin: Vector3, dir: Vector3, spread_mul := 1.0) -> bool:
 		return false
 	var id := weapons[cur]
 	if ammo[id] <= 0:
-		start_reload()
+		if int(reserve[id]) > 0:
+			start_reload()
+		else:
+			Sfx.play3d(game, "dry_fire", global_position + Vector3(0, 1.15, 0), -5.0, 32.0, 5.0)
 		return false
 	var d: Dictionary = Weapons.DATA[id]
 	ammo[id] -= 1
@@ -557,6 +566,9 @@ func try_fire(origin: Vector3, dir: Vector3, spread_mul := 1.0) -> bool:
 		flash_root.rotation.z = randf() * TAU
 	var mpos := muzzle.global_position if muzzle != null else origin
 	Sfx.play3d(game, str(d["sound"]), mpos, 0.0 if not is_player else -2.0)
+	if weapon_node != null and is_instance_valid(weapon_node) and (is_player or randf() < 0.28):
+		var casing_pos := weapon_node.global_transform * Vector3(0.055, 0.015, -0.035)
+		game.call("add_casing", casing_pos, weapon_node.global_transform.basis.x, velocity)
 	on_fired(d)
 	game.call("notify_shot", self)
 	return true

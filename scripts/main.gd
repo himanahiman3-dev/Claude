@@ -21,8 +21,9 @@ func _ready() -> void:
 		if "--weapon=m4" in args:
 			sel_weapon = "m4"
 		_start()
-	if "--quit-after" in args:
-		get_tree().create_timer(float(args[args.find("--quit-after") + 1])).timeout.connect(get_tree().quit)
+	var quit_after_idx := args.find("--quit-after")
+	if quit_after_idx >= 0 and quit_after_idx + 1 < args.size():
+		get_tree().create_timer(maxf(0.0, float(args[quit_after_idx + 1]))).timeout.connect(get_tree().quit)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -117,9 +118,9 @@ func _build_menu() -> void:
 	ql.add_theme_font_size_override("font_size", 24)
 	qrow.add_child(ql)
 	var ob := OptionButton.new()
-	ob.add_item("Низкое (слабые ПК)", 0)
-	ob.add_item("Среднее", 1)
-	ob.add_item("Высокое (SSAO, MSAA 4x)", 2)
+	ob.add_item("Низкое — производительность", 0)
+	ob.add_item("Среднее — сглаживание и тени", 1)
+	ob.add_item("Ультра — Bodycam, TAA + MSAA 4x, SSAO/SSIL", 2)
 	ob.select(quality)
 	ob.custom_minimum_size = Vector2(360, 48)
 	ob.item_selected.connect(func(i): quality = i)

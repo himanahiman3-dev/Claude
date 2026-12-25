@@ -50,6 +50,10 @@ var cover_running := false
 var cover_t := 0.0
 var cover_move_t := 0.0
 var cover_search_t := 0.0
+var cover_peeking := false
+var cover_peek_t := 0.0
+var cover_peek_cd := 0.0
+var radio_cd := 0.0
 
 
 func _ready() -> void:
@@ -72,6 +76,7 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	tick(delta)
+	radio_cd = maxf(0.0, radio_cd - delta)
 	if not alive:
 		return
 	rotation.y = yaw
@@ -148,6 +153,10 @@ func _think() -> void:
 	visible_enemies = vis
 	if best != null:
 		if best != target:
+			# Короткий процедурный радиосигнал при первом визуальном контакте.
+			if not had_target and radio_cd <= 0.0:
+				Sfx.play3d(game, "radio", global_position + Vector3(0, 1.35, 0), -22.0, 24.0, 5.0)
+				radio_cd = randf_range(4.0, 7.0)
 			# реакция: человеку нужно время, чтобы заметить и навести прицел
 			if had_target:
 				react_t = 0.25 + randf() * 0.2
@@ -250,6 +259,9 @@ func _find_cover(threat: Vector3) -> bool:
 	cover_arrived = false
 	cover_running = false
 	cover_move_t = 0.0
+	cover_peeking = false
+	cover_peek_t = 0.0
+	cover_peek_cd = randf_range(0.7, 1.4)
 	return true
 
 
@@ -264,26 +276,49 @@ func _cover_step(delta: float) -> float:
 		if dflat < 1.2:
 			cover_arrived = true
 			cover_running = false
-			cover_t = randf_range(2.5, 4.5) if health < 35.0 else randf_range(0.9, 2.0)
+			cover_t = randf_range(2.5, 4.5) if health < 35.0 else randf_range(1.8, 3.2)
+			cover_peek_cd = randf_range(0.55, 1.1)
 		elif cover_move_t > 5.0:
 			has_cover = false
 			cover_running = false
 		return 4.4
 	cover_running = false
 	wish_dir = Vector3.ZERO
-	want_crouch = true
 	cover_t -= delta
+
 	if reloading:
+		cover_peeking = false
+		want_crouch = true
 		cover_t = maxf(cover_t, 0.2)
 	elif cover_t > 0.0 and ammo[cur_id()] < int(int(cur_data()["mag"]) * 0.7):
+		cover_peeking = false
+		want_crouch = true
 		start_reload()
-	if cover_t <= 0.0 and not reloading:
-		# выглянуть и продолжить бой
+	else:
+		# Коротко выглядываем из укрытия, делаем несколько выстрелов и снова приседаем.
+		cover_peek_cd -= delta
+		if cover_peeking:
+			cover_peek_t -= delta
+			want_crouch = false
+			if cover_peek_t <= 0.0:
+				cover_peeking = false
+				want_crouch = true
+				cover_peek_cd = randf_range(1.0, 2.0)
+		elif target != null and is_instance_valid(target) and target.alive and cover_peek_cd <= 0.0:
+			cover_peeking = true
+			cover_peek_t = randf_range(0.32, 0.62)
+			want_crouch = false
+		else:
+			want_crouch = true
+
+	if cover_t <= 0.0 and not reloading and not cover_peeking:
+		# закончили восстановление — сменим позицию, чтобы не сидеть в одной точке.
 		has_cover = false
 		want_crouch = false
-		cover_search_t = 3.0
+		cover_search_t = 2.5
 		recent_dmg = 0.0
-	return 2.0
+		cover_peeking = false
+	return 1.6 if cover_peeking else 1.9
 
 
 # ------------------------------------------------------------ действия

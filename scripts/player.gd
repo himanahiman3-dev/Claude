@@ -31,8 +31,8 @@ func setup_player() -> void:
 	cam_pivot.position = Vector3(0, 1.38, 0)
 	add_child(cam_pivot)
 	cam = Camera3D.new()
-	cam.fov = 80.0
-	cam.near = 0.04
+	cam.fov = 96.0
+	cam.near = 0.035
 	cam.far = 500.0
 	cam.cull_mask = 1048575 & ~2
 	cam_pivot.add_child(cam)
@@ -59,15 +59,22 @@ func _build_view() -> void:
 	view.add_child(view_weapon)
 	view_rest = Vector3(0.15, -0.2, -0.34) if id != "pistol" else Vector3(0.1, -0.15, -0.3)
 	view_weapon.position = view_rest
-	if not view_weapon.has_node("Mesh"):
-		var glove := Mats.flat(Color(0.05, 0.05, 0.05), 0.8)
-		var sleeve := Mats.uniform(team)
-		var gr: Vector3 = d["grip_r"]
-		var gl: Vector3 = d["grip_l"]
-		Util.sphere(view_weapon, 0.05, gr, glove)
-		Util.sphere(view_weapon, 0.05, gl, glove)
-		Util.segment(view_weapon, gr, gr + Vector3(0.14, -0.2, 0.55), 0.052, sleeve)
-		Util.segment(view_weapon, gl, gl + Vector3(-0.2, -0.22, 0.6), 0.052, sleeve)
+	# Руки от первого лица тоже полностью процедурные: рукава, манжеты и перчатки.
+	var glove := Mats.flat(Color(0.025, 0.03, 0.035), 0.92)
+	var sleeve := Mats.uniform(team)
+	var cuff := Mats.flat(Color(0.07, 0.08, 0.085), 0.88)
+	var gr: Vector3 = d["grip_r"]
+	var gl: Vector3 = d["grip_l"]
+	Util.capsule(view_weapon, 0.052, 0.48, gr + Vector3(0.12, -0.12, 0.25), sleeve)
+	Util.capsule(view_weapon, 0.052, 0.5, gl + Vector3(-0.13, -0.14, 0.27), sleeve)
+	Util.sphere(view_weapon, 0.062, gr, glove)
+	Util.sphere(view_weapon, 0.062, gl, glove)
+	Util.cyl(view_weapon, 0.054, 0.045, gr + Vector3(0.11, -0.09, 0.04), cuff)
+	Util.cyl(view_weapon, 0.054, 0.045, gl + Vector3(-0.12, -0.10, 0.05), cuff)
+	for finger in 4:
+		var fx := -0.025 + float(finger) * 0.017
+		Util.segment(view_weapon, gr + Vector3(fx, -0.012, -0.012), gr + Vector3(fx, -0.038, 0.07), 0.008, glove)
+		Util.segment(view_weapon, gl + Vector3(fx, -0.012, -0.012), gl + Vector3(fx, -0.038, 0.07), 0.008, glove)
 	muzzle = view_weapon.get_node("Muzzle")
 	if flash_root != null and is_instance_valid(flash_root):
 		flash_root.queue_free()
@@ -221,16 +228,17 @@ func _update_camera(delta: float) -> void:
 			sin(t_ms * 2.7) * 0.24 * env
 		)
 
-	cam_pivot.position = Vector3(sin(bob_t * 0.5) * 0.02 * k, base_y + sin(bob_t) * 0.03 * k - landed_dip, 0) + shake_pos
+	var body_sway := Vector3(sin(bob_t * 0.5) * 0.024 * k, sin(bob_t) * 0.026 * k - landed_dip, cos(bob_t * 0.5) * 0.008 * k)
+	cam_pivot.position = Vector3(0, base_y, 0) + body_sway + shake_pos
 	kick_vis = lerpf(kick_vis, 0.0, delta * 9.0)
 	recoil_view = lerpf(recoil_view, 0.0, delta * 12.0)
 	cam_pivot.rotation.x = pitch + kick_vis * 0.5 + shake_rot.x
 	cam_pivot.rotation.y = shake_rot.y
-	cam.rotation.z = sin(bob_t * 0.5) * 0.012 * k + (0.015 * sin(Time.get_ticks_msec() * 0.0017)) + shake_rot.z
-	var tf := 52.0 if aiming else 80.0
+	cam.rotation.z = sin(bob_t * 0.5) * 0.018 * k - sway.x * 0.12 + (0.004 * sin(Time.get_ticks_msec() * 0.0017)) + shake_rot.z
+	var tf := 64.0 if aiming else 96.0
 	if sprinting:
-		tf = 86.0
-	cam.fov = lerpf(cam.fov, tf, delta * 10.0)
+		tf = 104.0
+	cam.fov = lerpf(cam.fov, tf, delta * 7.5)
 
 	sway = sway.lerp(Vector2(-mouse_delta.x, mouse_delta.y) * 0.0006, delta * 8.0)
 	mouse_delta = Vector2.ZERO
@@ -244,9 +252,13 @@ func _update_camera(delta: float) -> void:
 		rot.x = -0.1
 		rot.y = 0.5
 	if reloading:
-		target += Vector3(0.0, -0.18, 0.05)
-		rot.x = -0.5
-		rot.z = 0.3
+		var reload_duration := maxf(float(Weapons.DATA[cur_id()]["reload"]), 0.1)
+		var reload_progress := clampf(1.0 - reload_t / reload_duration, 0.0, 1.0)
+		var reload_wave := sin(reload_progress * TAU)
+		target += Vector3(0.035 * sin(reload_progress * PI), -0.17 + 0.035 * reload_wave, 0.055 + 0.045 * reload_progress)
+		rot.x = -0.43 + 0.13 * reload_wave
+		rot.y = -0.09 * sin(reload_progress * PI)
+		rot.z = 0.24 * sin(reload_progress * PI)
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(cam.global_position, cam.global_position - cam.global_transform.basis.z * 1.0, 1)
 	var r := space.intersect_ray(q)

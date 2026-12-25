@@ -31,6 +31,7 @@ var goal_ver := [0, 0]
 var goal_t := [0.0, 0.0]
 var paused := false
 var impacts: Array[Node3D] = []
+var casings: Array[RigidBody3D] = []
 var loading_layer: CanvasLayer
 var loading_label: Label
 var debug_t := 0.0
@@ -122,57 +123,93 @@ func _environment() -> void:
 	var quality_level := clampi(quality, 0, 2)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
+
+	# Холодный пасмурный дневной свет: сохраняет детали в тенях и не выбивает белые поверхности.
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(0.22, 0.42, 0.78)
-	sm.sky_horizon_color = Color(0.72, 0.78, 0.86)
-	sm.ground_horizon_color = Color(0.62, 0.64, 0.66)
-	sm.ground_bottom_color = Color(0.2, 0.22, 0.2)
-	sm.sun_angle_max = 25.0
-	sky.sky_material = sm
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.12, 0.17, 0.24)
+	sky_mat.sky_horizon_color = Color(0.43, 0.49, 0.53)
+	sky_mat.ground_horizon_color = Color(0.31, 0.33, 0.32)
+	sky_mat.ground_bottom_color = Color(0.13, 0.15, 0.15)
+	sky_mat.sun_angle_max = 18.0
+	sky.sky_material = sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.75
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_white = 6.0
-	env.glow_enabled = quality_level >= 1
-	env.glow_intensity = 0.4
-	env.glow_bloom = 0.04
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.7, 0.76, 0.84)
-	env.fog_density = 0.0012
-	env.fog_sky_affect = 0.25
-	env.ssao_enabled = quality_level >= 2
-	env.ssao_radius = 1.2
-	env.ssao_intensity = 2.2
-	env.ssil_enabled = quality_level >= 2
-	env.ssil_radius = 3.0
-	env.ssil_intensity = 1.2
-	env.ssr_enabled = quality_level >= 2
+	env.ambient_light_energy = 0.58
+	env.ambient_light_sky_contribution = 0.72
+
+	# Киношная тональная компрессия, приглушённая палитра и мягкие светлые участки.
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_white = 5.2
 	env.adjustment_enabled = true
-	env.adjustment_contrast = 1.06
-	env.adjustment_saturation = 1.08
+	env.adjustment_brightness = 0.98
+	env.adjustment_contrast = 1.14
+	env.adjustment_saturation = 0.84
+
+	env.glow_enabled = quality_level >= 1
+	env.glow_intensity = 0.28
+	env.glow_bloom = 0.035
+	env.glow_hdr_threshold = 1.35
+	env.glow_hdr_scale = 1.0
+
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.48, 0.53, 0.56)
+	env.fog_density = 0.00085
+	env.fog_sky_affect = 0.18
+
+	# Объёмный воздух включён только на максимальном пресете.
+	env.volumetric_fog_enabled = quality_level >= 2
+	env.volumetric_fog_density = 0.006
+	env.volumetric_fog_albedo = Color(0.48, 0.54, 0.58)
+	env.volumetric_fog_emission = Color(0.015, 0.02, 0.025)
+	env.volumetric_fog_length = 110.0
+	env.volumetric_fog_detail_spread = 2.0
+
+	env.ssao_enabled = quality_level >= 1
+	env.ssao_radius = 1.05
+	env.ssao_intensity = 2.0
+	env.ssao_power = 1.35
+	env.ssao_detail = 0.5
+	env.ssao_horizon = 0.06
+	env.ssao_light_affect = 0.12
+
+	env.ssil_enabled = quality_level >= 2
+	env.ssil_radius = 2.8
+	env.ssil_intensity = 0.65
+	env.ssil_detail = 0.5
+	env.ssil_normal_rejection = 0.8
+
+	env.ssr_enabled = quality_level >= 2
+	env.ssr_max_steps = 48
+	env.ssr_fade_in = 0.12
+	env.ssr_fade_out = 1.0
+	env.ssr_depth_tolerance = 0.2
+
 	we.environment = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42, -35, 0)
-	sun.light_color = Color(1.0, 0.94, 0.84)
-	sun.light_energy = 1.5
+	sun.rotation_degrees = Vector3(-34, -28, 0)
+	sun.light_color = Color(0.84, 0.88, 0.92)
+	sun.light_energy = 1.18
 	sun.shadow_enabled = true
+	sun.shadow_bias = 0.028
+	sun.shadow_normal_bias = 1.45
+	sun.shadow_blur = 1.25
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 180.0
+	sun.directional_shadow_max_distance = 125.0
 	sun.directional_shadow_blend_splits = true
-	sun.shadow_bias = 0.02
+	sun.directional_shadow_fade_start = 0.82
 	add_child(sun)
 	_sky_dome(sun)
 
 	var vp := get_viewport()
-	vp.msaa_3d = Viewport.MSAA_4X if quality_level == 2 else (Viewport.MSAA_2X if quality_level == 1 else Viewport.MSAA_DISABLED)
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality_level >= 1 else Viewport.SCREEN_SPACE_AA_DISABLED
-	vp.use_taa = quality_level == 2
-	vp.scaling_3d_scale = 1.0 if quality_level == 2 else (0.85 if quality_level == 1 else 0.7)
+	# TAA борется с мерцанием мелких деталей, MSAA 2x дополнительно сглаживает силуэт.
+	vp.use_taa = quality_level >= 2
+	vp.msaa_3d = Viewport.MSAA_4X if quality_level >= 2 else (Viewport.MSAA_2X if quality_level == 1 else Viewport.MSAA_DISABLED)
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality_level == 0 else Viewport.SCREEN_SPACE_AA_DISABLED
+	vp.scaling_3d_scale = 1.0 if quality_level >= 1 else 0.82
 
 
 var sky_dome: MeshInstance3D
@@ -189,13 +226,20 @@ void vertex() { wdir = normalize((MODEL_MATRIX * vec4(VERTEX, 0.0)).xyz); }
 void fragment() {
 	vec3 d = normalize(wdir);
 	float h = clamp(d.y, 0.0, 1.0);
-	vec3 col = mix(vec3(0.95, 1.0, 1.15), vec3(0.28, 0.5, 0.95), pow(h, 0.5));
-	if (d.y < 0.0) { col = mix(vec3(0.95, 1.0, 1.15), vec3(0.5, 0.55, 0.55), clamp(-d.y * 4.0, 0.0, 1.0)); }
-	float sd = max(dot(d, normalize(sun_dir)), 0.0);
-	col += vec3(1.0, 0.8, 0.5) * (pow(sd, 400.0) * 6.0 + pow(sd, 12.0) * 0.35);
-	vec2 uvc = d.xz / max(d.y + 0.25, 0.05);
-	float cl = sin(uvc.x * 1.7 + 1.3) * sin(uvc.y * 1.3 - 0.4) + sin(uvc.x * 3.9 - uvc.y * 2.7) * 0.5;
-	col = mix(col, vec3(1.1), smoothstep(0.55, 1.2, cl) * 0.45 * smoothstep(0.02, 0.35, d.y));
+	vec3 horizon = vec3(0.43, 0.47, 0.49);
+	vec3 zenith = vec3(0.16, 0.20, 0.25);
+	vec3 col = mix(horizon, zenith, smoothstep(0.02, 0.92, h));
+	if (d.y < 0.0) {
+		col = mix(horizon, vec3(0.25, 0.27, 0.27), clamp(-d.y * 3.5, 0.0, 1.0));
+	}
+	vec2 cloud_uv = d.xz / max(d.y + 0.34, 0.06);
+	float cloud_a = sin(cloud_uv.x * 1.8 + 0.8) * sin(cloud_uv.y * 1.4 - 0.3);
+	float cloud_b = sin(cloud_uv.x * 3.1 - cloud_uv.y * 2.4) * 0.36;
+	float cloud_c = sin(cloud_uv.x * 6.0 + cloud_uv.y * 3.7) * 0.12;
+	float clouds = smoothstep(-0.15, 0.72, cloud_a + cloud_b + cloud_c);
+	col = mix(col, vec3(0.61, 0.64, 0.65), clouds * 0.38 * smoothstep(0.015, 0.30, d.y));
+	float sun_soft = max(dot(d, normalize(sun_dir)), 0.0);
+	col += vec3(0.16, 0.15, 0.12) * pow(sun_soft, 8.0);
 	ALBEDO = col;
 }
 """
@@ -220,13 +264,22 @@ void fragment() {
 func _postfx() -> void:
 	if OS.get_cmdline_user_args().has("--nofx"):
 		return
+	var shader_resource := load("res://shaders/bodycam.gdshader") as Shader
+	if shader_resource == null:
+		push_warning("Bodycam shader not found; cinematic post-processing is disabled.")
+		return
 	var cl := CanvasLayer.new()
 	cl.layer = 1
 	var cr := ColorRect.new()
 	cr.set_anchors_preset(Control.PRESET_FULL_RECT)
 	cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var mat := ShaderMaterial.new()
-	mat.shader = load("res://shaders/bodycam.gdshader")
+	mat.shader = shader_resource
+	mat.set_shader_parameter("lens_distortion", 0.035)
+	mat.set_shader_parameter("chromatic_aberration", 0.0012)
+	mat.set_shader_parameter("vignette_strength", 0.28)
+	mat.set_shader_parameter("grain_strength", 0.018)
+	mat.set_shader_parameter("sensor_noise", 0.006)
 	cr.material = mat
 	cl.add_child(cr)
 	add_child(cl)
@@ -236,12 +289,13 @@ func _postfx() -> void:
 func _clear_round() -> void:
 	for n in get_tree().get_nodes_in_group("round_obj"):
 		n.queue_free()
+	casings.clear()
+	impacts.clear()
 	for t in 2:
 		for s in soldiers[t]:
 			if is_instance_valid(s) and s != player:
 				s.queue_free()
 		soldiers[t] = []
-	impacts.clear()
 
 
 func _nav_snap(p: Vector3) -> Vector3:
@@ -420,52 +474,118 @@ func _pick_goal(team: int) -> void:
 	goal_t[team] = randf_range(18.0, 30.0)
 
 
-# ------------------------------------------------------------ эффекты (жёлтые трассеры-пиксели отключены)
-func add_tracer(_a: Vector3, _b: Vector3) -> void:
-	pass
+# ------------------------------------------------------------ процедурные боевые эффекты
+func add_casing(pos: Vector3, eject_dir: Vector3, inherited_velocity: Vector3) -> void:
+	# Ограничиваем число физических гильз, чтобы эффект не влиял на FPS.
+	while not casings.is_empty() and not is_instance_valid(casings[0]):
+		casings.pop_front()
+	while casings.size() >= 32:
+		var old: RigidBody3D = casings.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+
+	var casing := RigidBody3D.new()
+	casing.name = "SpentCasing"
+	casing.mass = 0.012
+	casing.linear_damp = 0.65
+	casing.angular_damp = 1.8
+	casing.collision_layer = 8
+	casing.collision_mask = 1
+	casing.contact_monitor = true
+	casing.max_contacts_reported = 1
+
+	var shell_mesh := CylinderMesh.new()
+	shell_mesh.top_radius = 0.0042
+	shell_mesh.bottom_radius = 0.0042
+	shell_mesh.height = 0.028
+	shell_mesh.radial_segments = 10
+	shell_mesh.rings = 2
+	var shell_visual := MeshInstance3D.new()
+	shell_visual.mesh = shell_mesh
+	shell_visual.material_override = Mats.flat(Color(0.55, 0.34, 0.12), 0.28, 0.78)
+	shell_visual.rotation_degrees.z = 90.0
+	casing.add_child(shell_visual)
+
+	var shell_shape := CollisionShape3D.new()
+	var cylinder := CylinderShape3D.new()
+	cylinder.radius = 0.0045
+	cylinder.height = 0.028
+	shell_shape.shape = cylinder
+	shell_shape.rotation_degrees.z = 90.0
+	casing.add_child(shell_shape)
+
+	add_child(casing)
+	casing.global_position = pos
+	var side := eject_dir.normalized() if eject_dir.length_squared() > 0.01 else Vector3.RIGHT
+	casing.linear_velocity = inherited_velocity + side * randf_range(1.3, 2.1) + Vector3.UP * randf_range(0.8, 1.45)
+	casing.angular_velocity = Vector3(randf_range(-18, 18), randf_range(-24, 24), randf_range(-28, 28))
+	casing.add_to_group("round_obj")
+	casings.append(casing)
+
+	casing.body_entered.connect(func(_body: Node) -> void:
+		if not bool(casing.get_meta("impact_sound_played", false)):
+			casing.set_meta("impact_sound_played", true)
+			Sfx.play3d(self, "impact_metal", casing.global_position, -22.0, 12.0, 3.0)
+	)
+	var life := create_tween()
+	life.tween_interval(7.5)
+	life.tween_callback(casing.queue_free)
+
+
+func add_tracer(a: Vector3, b: Vector3) -> void:
+	if a.distance_to(b) < 0.15:
+		return
+	var tracer_mat := Mats.flat(Color(0.82, 0.87, 0.8, 0.72), 0.24, 0.08, true)
+	var tracer := Util.segment(self, a, b, 0.0055, tracer_mat, 1)
+	tracer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tracer.add_to_group("round_obj")
+	var tw := create_tween()
+	tw.tween_interval(0.055)
+	tw.tween_callback(tracer.queue_free)
 
 
 func add_impact(pos: Vector3, normal: Vector3, flesh: bool) -> void:
-	var p := CPUParticles3D.new()
-	p.emitting = false
-	p.one_shot = true
-	p.amount = 8 if not flesh else 10
-	p.lifetime = 0.5
-	p.explosiveness = 1.0
-	p.direction = normal if normal != Vector3.ZERO else Vector3.UP
-	p.spread = 50.0
-	p.initial_velocity_min = 1.5
-	p.initial_velocity_max = 4.0
-	p.gravity = Vector3(0, -9.0, 0)
-	p.scale_amount_min = 0.5
-	p.scale_amount_max = 1.0
-	var sm := SphereMesh.new()
-	sm.radius = 0.02
-	sm.height = 0.04
-	sm.radial_segments = 4
-	sm.rings = 2
-	p.mesh = sm
-	p.material_override = Mats.flat(Color(0.7, 0.05, 0.05) if flesh else Color(0.75, 0.7, 0.6), 0.9)
-	add_child(p)
-	p.global_position = pos
-	p.restart()
-	var tw := create_tween()
-	tw.tween_interval(1.0)
-	tw.tween_callback(p.queue_free)
-	if not flesh and normal != Vector3.ZERO:
-		var hole := MeshInstance3D.new()
-		var q := QuadMesh.new()
-		q.size = Vector2(0.09, 0.09)
-		hole.mesh = q
-		hole.material_override = Mats.flat(Color(0.02, 0.02, 0.02), 1.0)
-		hole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(hole)
-		hole.global_position = pos + normal * 0.01
-		var up := Vector3.UP if absf(normal.y) < 0.9 else Vector3.RIGHT
-		hole.look_at(pos + normal, up)
-		impacts.append(hole)
-		hole.add_to_group("round_obj")
-		if impacts.size() > 150:
+	var particle := CPUParticles3D.new()
+	particle.one_shot = true
+	particle.explosiveness = 1.0
+	particle.amount = 7 if flesh else 12
+	particle.lifetime = 0.38 if flesh else 0.55
+	particle.direction = normal.normalized() if normal.length_squared() > 0.01 else Vector3.UP
+	particle.spread = 38.0 if flesh else 58.0
+	particle.initial_velocity_min = 1.0 if flesh else 2.0
+	particle.initial_velocity_max = 3.2 if flesh else 5.5
+	particle.gravity = Vector3(0, -8.0, 0)
+	particle.scale_amount_min = 0.45
+	particle.scale_amount_max = 1.0
+	var particle_mesh := SphereMesh.new()
+	particle_mesh.radius = 0.012 if flesh else 0.018
+	particle_mesh.height = particle_mesh.radius * 2.0
+	particle_mesh.radial_segments = 6
+	particle_mesh.rings = 3
+	particle.mesh = particle_mesh
+	particle.material_override = Mats.flat(Color(0.38, 0.035, 0.025) if flesh else Color(0.66, 0.61, 0.52), 0.9)
+	add_child(particle)
+	particle.global_position = pos
+	particle.emitting = true
+	particle.add_to_group("round_obj")
+	var particle_tween := create_tween()
+	particle_tween.tween_interval(1.0)
+	particle_tween.tween_callback(particle.queue_free)
+
+	if not flesh and normal.length_squared() > 0.01:
+		var decal := MeshInstance3D.new()
+		var disc := QuadMesh.new()
+		disc.size = Vector2(0.065, 0.065)
+		decal.mesh = disc
+		decal.material_override = Mats.flat(Color(0.018, 0.016, 0.014), 1.0)
+		decal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(decal)
+		decal.global_position = pos + normal.normalized() * 0.012
+		var up := Vector3.UP if absf(normal.normalized().y) < 0.92 else Vector3.RIGHT
+		decal.look_at(decal.global_position + normal.normalized(), up)
+		decal.add_to_group("round_obj")
+		impacts.append(decal)
+		if impacts.size() > 180:
 			var old: Node3D = impacts.pop_front()
 			if is_instance_valid(old):
 				old.queue_free()

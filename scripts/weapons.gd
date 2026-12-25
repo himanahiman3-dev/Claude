@@ -1,22 +1,11 @@
 class_name Weapons
 extends RefCounted
-## Характеристики и 3D-модели оружия (АК-47, M4A1, дробовик, пистолет) с авто-масштабированием и автопоиском PBR-текстур.
+## Характеристики и полностью процедурные 3D-модели оружия. Внешние модели и текстуры не загружаются.
 
 const ORDER := ["ak47", "m4", "shotgun", "pistol"]
 
-const CUSTOM_MODELS := {
-	"ak47": "res://models/weapons/ak47/AK47.fbx",
-	"m4": "res://models/weapons/M4/M4.fbx",
-	"shotgun": "res://models/weapons/Shotgun/shotgun.fbx",
-	"pistol": "res://models/weapons/pistol/pistol.fbx",
-}
+## Оружие всегда строится процедурно; внешние FBX/GLB не загружаются.
 
-const TARGET_LENGTHS := {
-	"ak47": 0.88,
-	"m4": 0.82,
-	"shotgun": 0.95,
-	"pistol": 0.22,
-}
 
 const DATA := {
 	"ak47": {
@@ -57,152 +46,9 @@ static func _apply_layer_recursive(node: Node, layer: int) -> void:
 		_apply_layer_recursive(child, layer)
 
 
-static func _collect_textures_in_dir(dir_path: String, out: Array[String]) -> void:
-	var da := DirAccess.open(dir_path)
-	if da == null:
-		return
-	da.list_dir_begin()
-	var fn := da.get_next()
-	while fn != "":
-		if fn != "." and fn != "..":
-			var full := dir_path.path_join(fn)
-			if da.current_is_dir():
-				_collect_textures_in_dir(full, out)
-			elif not fn.ends_with(".import"):
-				var low := fn.to_lower()
-				if low.ends_with(".png") or low.ends_with(".jpg") or low.ends_with(".jpeg") or low.ends_with(".tga") or low.ends_with(".webp"):
-					out.append(full)
-		fn = da.get_next()
-	da.list_dir_end()
-
-
-static func _build_pbr_from_folder(folder: String, prefix_filter := "") -> StandardMaterial3D:
-	var files: Array[String] = []
-	_collect_textures_in_dir(folder, files)
-	if files.is_empty():
-		return null
-
-	var alb_path := ""
-	var nrm_path := ""
-	var rough_path := ""
-	var metal_path := ""
-	var ao_path := ""
-
-	for f in files:
-		var name_only := f.get_file().get_basename().to_lower()
-		if prefix_filter != "" and not (prefix_filter.to_lower() in name_only):
-			continue
-		if ("albedo" in name_only or "base" in name_only or "diff" in name_only or "color" in name_only) and alb_path == "":
-			alb_path = f
-		elif ("normal" in name_only or "nor" in name_only or "nrm" in name_only) and nrm_path == "":
-			nrm_path = f
-		elif ("rough" in name_only) and rough_path == "":
-			rough_path = f
-		elif ("metal" in name_only) and metal_path == "":
-			metal_path = f
-		elif ("_ao" in name_only or "ambient" in name_only or "occ" in name_only) and ao_path == "":
-			ao_path = f
-
-	if alb_path == "" and prefix_filter != "":
-		return _build_pbr_from_folder(folder, "")
-	if alb_path == "":
-		return null
-
-	var mat := StandardMaterial3D.new()
-	if ResourceLoader.exists(alb_path):
-		mat.albedo_texture = load(alb_path)
-	if nrm_path != "" and ResourceLoader.exists(nrm_path):
-		mat.normal_enabled = true
-		mat.normal_texture = load(nrm_path)
-	if rough_path != "" and ResourceLoader.exists(rough_path):
-		mat.roughness_texture = load(rough_path)
-		mat.roughness = 1.0
-	if metal_path != "" and ResourceLoader.exists(metal_path):
-		mat.metallic_texture = load(metal_path)
-		mat.metallic = 1.0
-	if ao_path != "" and ResourceLoader.exists(ao_path):
-		mat.ao_enabled = true
-		mat.ao_texture = load(ao_path)
-	return mat
-
-
-static func apply_folder_textures(inst: Node3D, folder: String) -> void:
-	var default_mat := _build_pbr_from_folder(folder)
-	if default_mat == null:
-		return
-	for node in inst.find_children("*", "MeshInstance3D", true, false):
-		var mi := node as MeshInstance3D
-		if mi == null or mi.mesh == null:
-			continue
-		for surf in mi.mesh.get_surface_count():
-			var existing := mi.get_active_material(surf)
-			if existing is StandardMaterial3D and (existing as StandardMaterial3D).albedo_texture != null:
-				continue
-			var mat_name := ""
-			if existing != null and existing.resource_name != "":
-				mat_name = existing.resource_name
-			elif mi.mesh.surface_get_name(surf) != "":
-				mat_name = mi.mesh.surface_get_name(surf)
-			var specific := _build_pbr_from_folder(folder, mat_name) if mat_name != "" else null
-			mi.set_surface_override_material(surf, specific if specific != null else default_mat)
-
-
-static func _get_rel_transform(root: Node3D, target: Node3D) -> Transform3D:
-	var xf := Transform3D.IDENTITY
-	var cur_n: Node = target
-	while cur_n != null and cur_n != root:
-		if cur_n is Node3D:
-			xf = (cur_n as Node3D).transform * xf
-		cur_n = cur_n.get_parent()
-	return xf
-
-
-static func _fit_weapon(inst: Node3D, target_len: float) -> void:
-	var min_v := Vector3(1e9, 1e9, 1e9)
-	var max_v := Vector3(-1e9, -1e9, -1e9)
-	var found := false
-	for node in inst.find_children("*", "MeshInstance3D", true, false):
-		var mi := node as MeshInstance3D
-		if mi != null and mi.mesh != null:
-			var aabb: AABB = mi.mesh.get_aabb()
-			var xf: Transform3D = _get_rel_transform(inst, mi)
-			for corner in 8:
-				var pt: Vector3 = xf * aabb.get_endpoint(corner)
-				min_v = min_v.min(pt)
-				max_v = max_v.max(pt)
-				found = true
-	if not found:
-		return
-	var extent: Vector3 = max_v - min_v
-	var max_dim: float = maxf(extent.x, maxf(extent.y, extent.z))
-	if max_dim <= 0.0001:
-		return
-	var s: float = target_len / max_dim
-	inst.scale = Vector3.ONE * s
-	var center: Vector3 = (min_v + max_v) * 0.5 * s
-	inst.position = -center
-
-
 static func build(id: String, layer := 1) -> Node3D:
 	var w := Node3D.new()
 	w.name = "Weapon_" + id
-
-	var path: String = CUSTOM_MODELS.get(id, "")
-	if path != "" and ResourceLoader.exists(path):
-		var scene: PackedScene = load(path)
-		var inst := scene.instantiate()
-		inst.name = "Mesh"
-		w.add_child(inst)
-		var tlen: float = TARGET_LENGTHS.get(id, 0.85)
-		_fit_weapon(inst, tlen)
-		apply_folder_textures(inst, path.get_base_dir())
-		_apply_layer_recursive(inst, layer)
-
-		var mz := Marker3D.new()
-		mz.name = "Muzzle"
-		mz.position = Vector3(0, 0.02, -tlen * 0.5)
-		w.add_child(mz)
-		return w
 
 	var steel := Mats.flat(Color(0.1, 0.1, 0.11), 0.4, 0.85)
 	var black := Mats.flat(Color(0.05, 0.05, 0.055), 0.55, 0.3)
@@ -222,7 +68,23 @@ static func build(id: String, layer := 1) -> Node3D:
 			Util.cyl(w, 0.009, 0.32, Vector3(0, 0.07, -0.52), steel, layer, true, 8)
 			Util.box(w, Vector3(0.012, 0.05, 0.012), Vector3(0, 0.06, -0.89), steel, layer)
 			Util.cyl(w, 0.016, 0.07, Vector3(0, 0.02, -0.935), steel, layer, true)
+			# Крышка ствольной коробки, окно выброса гильз, затвор и прицельная линия.
 			Util.box(w, Vector3(0.025, 0.012, 0.05), Vector3(0, 0.07, -0.05), steel, layer)
+			Util.box(w, Vector3(0.008, 0.052, 0.105), Vector3(0.029, 0.025, -0.045), black, layer)
+			Util.box(w, Vector3(0.026, 0.012, 0.08), Vector3(0.045, 0.035, -0.065), steel, layer)
+			Util.cyl(w, 0.011, 0.085, Vector3(0.042, 0.03, -0.02), steel, layer, true, 12)
+			Util.box(w, Vector3(0.045, 0.035, 0.07), Vector3(0, 0.085, 0.02), black, layer)
+			Util.box(w, Vector3(0.035, 0.018, 0.028), Vector3(0, 0.095, 0.01), steel, layer)
+			Util.box(w, Vector3(0.025, 0.075, 0.018), Vector3(0, 0.09, -0.82), steel, layer)
+			Util.box(w, Vector3(0.065, 0.025, 0.045), Vector3(0, 0.025, -0.9), black, layer)
+			# Рёбра магазина, вентиляция цевья, заклёпки и основание мушки.
+			for rib in 5:
+				Util.box(w, Vector3(0.055, 0.012, 0.012), Vector3(0, -0.12 - float(rib) * 0.026, -0.12), bake, layer)
+			for slot in 6:
+				Util.box(w, Vector3(0.012, 0.012, 0.018), Vector3(0.034, 0.015, -0.27 - float(slot) * 0.035), black, layer)
+			for side in [-1.0, 1.0]:
+				Util.sphere(w, 0.007, Vector3(float(side) * 0.03, 0.025, -0.07), steel, layer, false, 10)
+			Util.segment(w, Vector3(-0.02, 0.12, 0.24), Vector3(0.02, 0.12, 0.24), 0.006, steel, layer)
 			var m1 := Util.box(w, Vector3(0.04, 0.17, 0.07), Vector3(0, -0.14, -0.1), bake, layer)
 			m1.rotation_degrees.x = 8
 			var m2 := Util.box(w, Vector3(0.04, 0.1, 0.07), Vector3(0, -0.255, -0.15), bake, layer)
@@ -245,6 +107,18 @@ static func build(id: String, layer := 1) -> Node3D:
 			Util.box(w, Vector3(0.045, 0.055, 0.09), Vector3(0, 0.115, -0.06), black, layer)
 			Util.box(w, Vector3(0.036, 0.03, 0.004), Vector3(0, 0.12, -0.108), Mats.flat(Color(1, 0.1, 0.1, 0.6), 0.1, 0.0, true), layer)
 			Util.box(w, Vector3(0.03, 0.1, 0.035), Vector3(0, -0.07, -0.42), black, layer)
+			# Планки Пикатинни и компактный коллиматор.
+			for rail in 8:
+				Util.box(w, Vector3(0.012, 0.012, 0.026), Vector3(0, 0.075, -0.18 - float(rail) * 0.055), steel, layer)
+			Util.box(w, Vector3(0.045, 0.055, 0.12), Vector3(0, 0.13, -0.12), black, layer)
+			Util.box(w, Vector3(0.032, 0.022, 0.045), Vector3(0, 0.17, -0.12), Mats.flat(Color(0.16, 0.12, 0.08), 0.16, 0.25), layer)
+			Util.box(w, Vector3(0.008, 0.012, 0.035), Vector3(0, 0.17, -0.14), Mats.flat(Color(0.8, 0.08, 0.035), 0.2, 0.0, true), layer)
+			# Перфорация цевья и детали затворной группы.
+			for slot in 7:
+				Util.box(w, Vector3(0.012, 0.014, 0.024), Vector3(0.026, 0.02, -0.28 - float(slot) * 0.043), black, layer)
+			Util.box(w, Vector3(0.011, 0.048, 0.085), Vector3(0.029, 0.018, -0.04), steel, layer)
+			Util.cyl(w, 0.012, 0.075, Vector3(0.032, 0.025, 0.02), steel, layer, true, 12)
+			Util.box(w, Vector3(0.08, 0.025, 0.08), Vector3(0, -0.01, 0.51), black, layer)
 			muzzle_z = -0.83
 			muzzle_y = 0.005
 		"shotgun":
@@ -257,6 +131,13 @@ static func build(id: String, layer := 1) -> Node3D:
 			var sg := Util.box(w, Vector3(0.035, 0.1, 0.05), Vector3(0, -0.09, 0.1), wood, layer)
 			sg.rotation_degrees.x = -15
 			Util.sphere(w, 0.012, Vector3(0, 0.07, -0.95), steel, layer)
+			# Передняя и задняя антабки, насечка на помпе, кольца магазина.
+			for rib in 5:
+				Util.box(w, Vector3(0.072, 0.012, 0.018), Vector3(0, -0.005, -0.39 + float(rib) * 0.045), black, layer)
+			for shell in 4:
+				Util.cyl(w, 0.014, 0.065, Vector3(0.045, -0.035, 0.02 + float(shell) * 0.045), bake, layer, true, 12)
+			Util.box(w, Vector3(0.065, 0.025, 0.06), Vector3(0, 0.055, 0.18), black, layer)
+			Util.segment(w, Vector3(-0.05, -0.02, 0.35), Vector3(0.05, -0.02, 0.35), 0.006, steel, layer)
 			muzzle_z = -0.98
 			muzzle_y = 0.03
 		"pistol":
@@ -267,6 +148,16 @@ static func build(id: String, layer := 1) -> Node3D:
 			Util.box(w, Vector3(0.006, 0.012, 0.01), Vector3(0, 0.052, -0.13), black, layer)
 			Util.box(w, Vector3(0.006, 0.012, 0.01), Vector3(0, 0.052, 0.05), black, layer)
 			Util.box(w, Vector3(0.02, 0.012, 0.05), Vector3(0, -0.03, -0.03), black, layer)
+			# Насечки затвора, мушка, целик, скоба и фактура рукояти.
+			for groove in 6:
+				Util.box(w, Vector3(0.036, 0.012, 0.009), Vector3(0, 0.046, -0.105 + float(groove) * 0.014), black, layer)
+			Util.box(w, Vector3(0.034, 0.018, 0.014), Vector3(0, 0.055, -0.13), steel, layer)
+			Util.box(w, Vector3(0.045, 0.015, 0.02), Vector3(0, 0.055, 0.06), steel, layer)
+			Util.segment(w, Vector3(-0.025, -0.02, 0.015), Vector3(0.025, -0.02, 0.015), 0.005, steel, layer)
+			Util.segment(w, Vector3(-0.025, -0.02, 0.015), Vector3(-0.025, -0.02, 0.085), 0.005, steel, layer)
+			Util.segment(w, Vector3(0.025, -0.02, 0.015), Vector3(0.025, -0.02, 0.085), 0.005, steel, layer)
+			for groove in 4:
+				Util.box(w, Vector3(0.034, 0.008, 0.012), Vector3(0, -0.055 - float(groove) * 0.018, 0.046), steel, layer)
 			muzzle_z = -0.145
 			muzzle_y = 0.025
 	var mz := Marker3D.new()
