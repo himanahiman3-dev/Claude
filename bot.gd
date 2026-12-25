@@ -1,9 +1,19 @@
 class_name Bot
 extends Soldier
-## Бот: ходит по навмешу группой, замечает врагов, слышит выстрелы, стреляет очередями.
+## Умный бот: получает роль и приказы от TeamAI, делится информацией о врагах,
+## прячется в укрытия, стреляет только в пределах эффективной дистанции.
+
+## --- баланс (нерф) ---
+const DMG_MUL := 0.75      # урон ботов по сравнению с игроком
+const HEAD_CAP := 1.5      # потолок множителя хедшота у ботов (с одного выстрела в голову не убьют)
+const SIGHT := 95.0        # дальность зрения
+const RANGE_K := 1.8       # эффективная дистанция стрельбы = pref оружия * RANGE_K
 
 var agent: NavigationAgent3D
+var ai: TeamAI
 var target: Soldier
+var role := TeamAI.R_SUPPORT
+var order := {}
 var last_known := Vector3.ZERO
 var has_last := false
 var alert_t := 0.0
@@ -12,9 +22,9 @@ var burst_left := 4
 var burst_pause := 0.0
 var strafe_dir := 1.0
 var strafe_t := 0.0
+var strafing := true
 var think_t := 0.0
 var goal_off := Vector3.ZERO
-var goal_version := -1
 var skill := 0.5
 var seen_time := 0.0
 var path_refresh := 0.0
@@ -26,6 +36,19 @@ var aim_head := false
 var sep := Vector3.ZERO
 var idle_t := 0.0
 var wish_dir := Vector3.ZERO
+var look_move := true
+var visible_enemies := 0
+var recent_dmg := 0.0
+var look_pos := Vector3.ZERO
+var look_t := 0.0
+# укрытие
+var has_cover := false
+var cover_pos := Vector3.ZERO
+var cover_arrived := false
+var cover_running := false
+var cover_t := 0.0
+var cover_move_t := 0.0
+var cover_search_t := 0.0
 
 
 func _ready() -> void:
@@ -40,6 +63,10 @@ func _ready() -> void:
 	skill = randf_range(0.35, 0.75)
 	strafe_dir = 1.0 if randf() < 0.5 else -1.0
 	stuck_pos = global_position
+	goal_off = Vector3(randf_range(-7, 7), 0, randf_range(-7, 7))
+	# нерф: боты наносят меньше урона и не убивают хедшотом с одного патрона
+	dmg_mul = DMG_MUL
+	head_cap = HEAD_CAP
 
 
 func _physics_process(delta: float) -> void:
@@ -59,15 +86,39 @@ func _physics_process(delta: float) -> void:
 	animate(delta)
 
 
+func _brain() -> TeamAI:
+	if ai == null:
+		var arr: Array = game.get("team_ai")
+		if arr != null and arr.size() > team:
+			ai = arr[team]
+	return ai
+
+
+func role_name() -> String:
+	return TeamAI.ROLE_NAMES[role]
+
+
 # ------------------------------------------------------------ восприятие
 func _los(a: Vector3, b: Vector3) -> bool:
 	var q := PhysicsRayQueryParameters3D.create(a, b, 1)
 	return get_world_3d().direct_space_state.intersect_ray(q).is_empty()
 
 
+func eff_range() -> float:
+	return float(cur_data()["pref"]) * RANGE_K
+
+
 func _think() -> void:
+	var brain := _brain()
+	if brain == null:
+		return
+	role = brain.role_of(self)
+	order = brain.order_for(self)
+	var had_target := target != null and is_instance_valid(target) and target.alive
 	var best: Soldier = null
-	var bd := 1e9
+	var bs := 1e9
+	var bdist := 0.0
+	var vis := 0
 	var eye := eye_pos()
 	var fwd := forward()
 	for e in game.call("enemies_of", team):
@@ -75,26 +126,41 @@ func _think() -> void:
 		var cp := en.chest_pos()
 		var to := cp - eye
 		var dist := to.length()
-		if dist > 120.0:
+		if dist > SIGHT:
 			continue
 		if dist > 7.0 and fwd.dot(to / dist) < 0.3:
 			continue
 		if not _los(eye, cp) and not _los(eye, en.head_pos()):
 			continue
-		if dist < bd:
-			bd = dist
+		vis += 1
+		# приоритет цели: ближе, добить раненого, добивать то, по кому уже бьют напарники
+		var score := dist
+		if en == target:
+			score -= 8.0
+		if en.health < 50.0:
+			score -= 6.0
+		score -= brain.focus_bonus(self, en)
+		if score < bs:
+			bs = score
 			best = en
+			bdist = dist
+	visible_enemies = vis
 	if best != null:
 		if best != target:
-			react_t = lerpf(0.65, 0.22, skill) + randf() * 0.25
+			# реакция: человеку нужно время, чтобы заметить и навести прицел
+			if had_target:
+				react_t = 0.25 + randf() * 0.2
+			else:
+				react_t = lerpf(0.85, 0.4, skill) + randf() * 0.3 + minf(bdist / 150.0, 0.4)
 			seen_time = 0.0
-			aim_head = randf() < 0.18 + skill * 0.15
+			# в голову целятся только вблизи и редко
+			aim_head = bdist < 22.0 and randf() < 0.1 + skill * 0.15
 			burst_left = randi_range(3, 6)
 		target = best
 		last_known = best.global_position
 		has_last = true
-		alert_t = 7.0
-		game.call("share_enemy", team, best)
+		alert_t = 6.0
+		brain.report_seen(best, self)   # вся команда узнаёт о враге
 	else:
 		target = null
 	# расталкивание с союзниками
@@ -108,21 +174,115 @@ func _think() -> void:
 		var l := dv.length()
 		if l < 1.6 and l > 0.01:
 			sep += dv / l * (1.6 - l)
+	# нужно ли прятаться?
+	if target != null and not has_cover and cover_search_t <= 0.0:
+		var need := false
+		if health < 35.0:
+			need = true
+		elif recent_dmg > 40.0 and role != TeamAI.R_ENTRY:
+			need = true
+		elif reloading and bdist > 8.0:
+			need = true
+		elif ammo[cur_id()] <= int(cur_data()["mag"]) / 5 and bdist > 8.0:
+			need = true
+		elif visible_enemies >= 2 and health < 70.0 and role != TeamAI.R_ENTRY:
+			need = true
+		if need:
+			cover_search_t = 1.0
+			_find_cover(target.global_position)
 
 
+## Звук выстрела: бот слышит направление примерно (с погрешностью) и сообщает команде.
 func hear(pos: Vector3) -> void:
-	if target == null and alive:
-		last_known = pos
-		has_last = true
-		alert_t = maxf(alert_t, 6.0)
+	if not alive or target != null:
+		return
+	var d := global_position.distance_to(pos)
+	if d > 45.0 and randf() < 0.5:
+		return
+	var noisy := pos + Vector3(randf_range(-1.0, 1.0), 0, randf_range(-1.0, 1.0)) * (2.0 + d * 0.12)
+	look_pos = noisy
+	look_t = 1.2
+	var brain := _brain()
+	if brain != null:
+		brain.report_sound(noisy)
 
 
-func on_damaged(attacker: Soldier, _dmg: float) -> void:
-	if attacker != null and attacker.alive and target == null:
-		last_known = attacker.global_position
-		has_last = true
-		alert_t = 8.0
-		react_t = 0.15
+func on_damaged(attacker: Soldier, dmg: float) -> void:
+	recent_dmg += dmg
+	if attacker != null and attacker.alive and attacker != self:
+		var brain := _brain()
+		if brain != null:
+			brain.report_seen(attacker, self)
+		if target == null:
+			last_known = attacker.global_position
+			has_last = true
+			alert_t = 8.0
+			react_t = 0.3
+			look_pos = attacker.global_position
+			look_t = 1.5
+
+
+# ------------------------------------------------------------ укрытия
+func _find_cover(threat: Vector3) -> bool:
+	var t_eye := threat + Vector3(0, 1.5, 0)
+	var base_d := global_position.distance_to(threat)
+	var best_p := Vector3.ZERO
+	var best_s := 1e9
+	for i in 12:
+		var ang := TAU * float(i) / 12.0 + randf() * 0.4
+		var raw := global_position + Vector3(cos(ang), 0, sin(ang)) * randf_range(3.0, 9.0)
+		var p: Vector3 = game.call("nav_snap", raw)
+		if p.distance_to(raw) > 1.5:
+			continue
+		# укрытие: из головы врага не видно присевшего бота в этой точке
+		if _los(t_eye, p + Vector3(0, 0.9, 0)):
+			continue
+		var dt := p.distance_to(threat)
+		var s := global_position.distance_to(p) + maxf(0.0, base_d - dt) * 0.8 - minf(dt, 30.0) * 0.05
+		if s < best_s:
+			best_s = s
+			best_p = p
+	if best_s > 1e8:
+		return false
+	cover_pos = best_p
+	has_cover = true
+	cover_arrived = false
+	cover_running = false
+	cover_move_t = 0.0
+	return true
+
+
+## Бежит в укрытие, сидит там (перезаряжается), затем выглядывает. Возвращает скорость.
+func _cover_step(delta: float) -> float:
+	var dflat := Vector2(global_position.x - cover_pos.x, global_position.z - cover_pos.z).length()
+	if not cover_arrived:
+		cover_move_t += delta
+		cover_running = true
+		want_crouch = false
+		_nav_to(cover_pos, delta)
+		if dflat < 1.2:
+			cover_arrived = true
+			cover_running = false
+			cover_t = randf_range(2.5, 4.5) if health < 35.0 else randf_range(0.9, 2.0)
+		elif cover_move_t > 5.0:
+			has_cover = false
+			cover_running = false
+		return 4.4
+	cover_running = false
+	wish_dir = Vector3.ZERO
+	want_crouch = true
+	cover_t -= delta
+	if reloading:
+		cover_t = maxf(cover_t, 0.2)
+	elif cover_t > 0.0 and ammo[cur_id()] < int(int(cur_data()["mag"]) * 0.7):
+		start_reload()
+	if cover_t <= 0.0 and not reloading:
+		# выглянуть и продолжить бой
+		has_cover = false
+		want_crouch = false
+		cover_search_t = 3.0
+		recent_dmg = 0.0
+	return 2.0
 
 
 # ------------------------------------------------------------ действия
@@ -132,6 +292,30 @@ func _turn_to(dir: Vector3, delta: float, speed: float) -> void:
 	var step := speed * delta
 	yaw += clampf(angle_difference(yaw, want_yaw), -step, step)
 	pitch += clampf(want_pitch - pitch, -step, step)
+
+
+func _face_point(p: Vector3, delta: float, rate: float) -> void:
+	var dir := p - global_position
+	dir.y = 0.0
+	if dir.length() < 0.1:
+		return
+	_turn_to(dir.normalized(), delta, rate)
+
+
+## Осматривает сектор вокруг точки (держит угол).
+func _scan_toward(p: Vector3, delta: float) -> void:
+	var dir := p - global_position
+	dir.y = 0.0
+	if dir.length() < 0.1:
+		return
+	var sweep := sin(Time.get_ticks_msec() * 0.0007 + float(get_instance_id() % 7)) * 0.7
+	var want_yaw := atan2(-dir.x, -dir.z) + sweep
+	yaw += clampf(angle_difference(yaw, want_yaw), -2.0 * delta, 2.0 * delta)
+	pitch = move_toward(pitch, 0.0, delta)
+
+
+func _flat_dist(p: Vector3) -> float:
+	return Vector2(global_position.x - p.x, global_position.z - p.z).length()
 
 
 func _nav_to(dest: Vector3, delta: float) -> bool:
@@ -152,89 +336,33 @@ func _nav_to(dest: Vector3, delta: float) -> bool:
 	return false
 
 
+func _reload_if_needed(ratio: float) -> void:
+	if ammo[cur_id()] < int(int(cur_data()["mag"]) * ratio):
+		start_reload()
+
+
+## Дистанция, на которой бот «останавливается» и стреляет, зависит от роли.
+func _engage_dist(pref: float) -> float:
+	match role:
+		TeamAI.R_ENTRY: return pref
+		TeamAI.R_FLANK, TeamAI.R_ROTATE: return pref * 1.15
+		TeamAI.R_SUPPORT: return pref * 1.3
+	return 1e9   # якорь не покидает позицию
+
+
 func _act(delta: float) -> void:
 	var speed := 3.7
 	wish_dir = Vector3.ZERO
-	var look_move := true
+	look_move = true
+	recent_dmg = maxf(0.0, recent_dmg - 15.0 * delta)
+	cover_search_t -= delta
+	if look_t > 0.0:
+		look_t -= delta
 	if target != null and is_instance_valid(target) and target.alive:
-		look_move = false
-		seen_time += delta
-		var d := cur_data()
-		var eye := eye_pos()
-		jitter_t -= delta
-		if jitter_t <= 0.0:
-			jitter_t = 0.35
-			var mag := (1.0 - skill) * 0.9 * clampf(1.0 - seen_time * 0.25, 0.25, 1.0)
-			aim_jitter = Vector3(randf_range(-1, 1), randf_range(-0.6, 0.6), randf_range(-1, 1)) * mag
-		var aim_p := (target.head_pos() if aim_head else target.chest_pos()) + aim_jitter
-		var to := aim_p - eye
-		var dist := to.length()
-		var aim_dir := to / maxf(dist, 0.01)
-		_turn_to(aim_dir, delta, 3.5 + skill * 6.0)
-		# перемещение
-		var pref := float(d["pref"])
-		var right := Vector3(cos(yaw), 0, -sin(yaw))
-		strafe_t -= delta
-		if strafe_t <= 0.0:
-			strafe_t = randf_range(0.7, 2.0)
-			strafe_dir = -strafe_dir if randf() < 0.6 else strafe_dir
-			want_crouch = dist > 14.0 and randf() < 0.3
-		if dist > pref * 1.35:
-			_nav_to(target.global_position, delta)
-			want_crouch = false
-			speed = 3.8
-		elif dist < pref * 0.45:
-			wish_dir = -Vector3(aim_dir.x, 0, aim_dir.z).normalized() * 0.8
-			speed = 2.5
-		else:
-			wish_dir = right * strafe_dir
-			if want_crouch:
-				wish_dir = Vector3.ZERO
-			speed = 2.4
-		# стрельба
-		react_t -= delta
-		burst_pause -= delta
-		var err := forward().dot(aim_dir)
-		if react_t <= 0.0 and burst_pause <= 0.0 and err > 0.994 - (1.0 - skill) * 0.004:
-			var mul := 2.3 - skill * 1.1 + clampf(speed_h / 4.0, 0.0, 1.0) * 0.9
-			if want_crouch:
-				mul *= 0.7
-			if try_fire(eye, forward(), mul):
-				burst_left -= 1
-				if burst_left <= 0:
-					burst_left = randi_range(2, 6) if bool(d["auto"]) else randi_range(1, 3)
-					burst_pause = randf_range(0.25, 0.9) / (0.5 + skill)
-		if ammo[cur_id()] <= 2 and not reloading and burst_pause > 0.0:
-			start_reload()
-	elif has_last and alert_t > 0.0:
-		alert_t -= delta
-		want_crouch = false
-		speed = 4.2
-		if _nav_to(last_known, delta):
-			has_last = false
-			alert_t = 0.0
-			idle_t = 1.0
-		if ammo[cur_id()] < int(cur_data()["mag"]) / 2:
-			start_reload()
+		speed = _fight(delta)
 	else:
-		want_crouch = false
-		if idle_t > 0.0:
-			idle_t -= delta
-			# осматриваемся
-			yaw += sin(Time.get_ticks_msec() * 0.002 + float(get_instance_id() % 7)) * delta * 0.8
-		else:
-			var gv: int = game.call("goal_version_of", team)
-			if gv != goal_version:
-				goal_version = gv
-				goal_off = Vector3(randf_range(-7, 7), 0, randf_range(-7, 7))
-				path_refresh = 0.0
-			var goal: Vector3 = (game.call("goal_of", team) as Vector3) + goal_off
-			if _nav_to(goal, delta):
-				idle_t = randf_range(1.5, 4.0)
-			speed = 3.7
-		if ammo[cur_id()] < int(cur_data()["mag"]):
-			start_reload()
-		pitch = move_toward(pitch, 0.0, delta)
+		target = null
+		speed = _roam(delta)
 	if look_move and wish_dir.length() > 0.1:
 		var want_yaw := atan2(-wish_dir.x, -wish_dir.z)
 		yaw += clampf(angle_difference(yaw, want_yaw), -delta * 6.0, delta * 6.0)
@@ -255,3 +383,157 @@ func _act(delta: float) -> void:
 			if is_on_floor():
 				velocity.y = 5.5
 		stuck_pos = global_position
+
+
+## Бой: целимся, двигаемся по роли, стреляем только в пределах эффективной дистанции.
+func _fight(delta: float) -> float:
+	look_move = false
+	seen_time += delta
+	var speed := 3.7
+	var d := cur_data()
+	var eye := eye_pos()
+	jitter_t -= delta
+	if jitter_t <= 0.0:
+		jitter_t = 0.35
+		var mag := (1.0 - skill) * 1.0 * clampf(1.0 - seen_time * 0.2, 0.3, 1.0)
+		aim_jitter = Vector3(randf_range(-1, 1), randf_range(-0.6, 0.6), randf_range(-1, 1)) * mag
+	var aim_p := (target.head_pos() if aim_head else target.chest_pos()) + aim_jitter
+	var to := aim_p - eye
+	var dist := to.length()
+	var aim_dir := to / maxf(dist, 0.01)
+	_turn_to(aim_dir, delta, 2.6 + skill * 4.4)
+	var pref := float(d["pref"])
+	var eff := pref * RANGE_K
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	if has_cover:
+		speed = _cover_step(delta)
+	else:
+		# стрейф «остановился — выстрелил»: фазы движения и остановки
+		strafe_t -= delta
+		if strafe_t <= 0.0:
+			strafing = not strafing
+			if strafing:
+				strafe_t = randf_range(0.5, 1.1)
+				if randf() < 0.6:
+					strafe_dir = -strafe_dir
+				want_crouch = false
+			else:
+				strafe_t = randf_range(0.5, 1.0)
+				want_crouch = dist > 14.0 and randf() < 0.35
+		var eng := _engage_dist(pref)
+		if dist > eng * 1.35:
+			if role == TeamAI.R_ANCHOR:
+				want_crouch = true            # якорь держит позицию
+			else:
+				_nav_to(target.global_position, delta)
+				want_crouch = false
+				speed = 3.8
+				if dist < eff * 1.3 and wish_dir.length() > 0.1:
+					# под огнём идёт зигзагом
+					wish_dir = (wish_dir + right * strafe_dir * 0.4).normalized()
+		elif dist < pref * 0.45:
+			wish_dir = -Vector3(aim_dir.x, 0, aim_dir.z).normalized() * 0.8
+			speed = 2.5
+		elif strafing and role != TeamAI.R_ANCHOR:
+			wish_dir = right * strafe_dir
+			speed = 2.5
+	# стрельба
+	react_t -= delta
+	burst_pause -= delta
+	var tol := clampf(0.6 / maxf(dist, 1.0), 0.02, 0.12)
+	var aligned := forward().dot(aim_dir) > cos(tol)
+	if react_t <= 0.0 and burst_pause <= 0.0 and aligned and dist <= eff and speed_h < 1.8 and not cover_running:
+		# чем дальше цель — тем шире разброс
+		var mul := (2.0 - skill * 0.8) * (1.0 + dist / 40.0)
+		if want_crouch:
+			mul *= 0.7
+		if try_fire(eye, forward(), mul):
+			burst_left -= 1
+			if burst_left <= 0:
+				burst_left = randi_range(2, 6) if bool(d["auto"]) else randi_range(1, 3)
+				burst_pause = randf_range(0.3, 1.0) / (0.5 + skill)
+	if ammo[cur_id()] <= 2 and not reloading and burst_pause > 0.0:
+		start_reload()
+	return speed
+
+
+## Врага не видно: следуем приказу команды.
+func _roam(delta: float) -> float:
+	var speed := 3.7
+	var brain := _brain()
+	if has_cover:
+		var cs := _cover_step(delta)
+		if cover_arrived and has_last:
+			look_move = false
+			_face_point(last_known, delta, 3.0)
+		return cs
+	want_crouch = false
+	pitch = move_toward(pitch, 0.0, delta)
+	# услышали выстрел или получили урон — поворачиваемся к источнику
+	if look_t > 0.0:
+		look_move = false
+		_face_point(look_pos, delta, 4.0)
+	# осторожно проверяем место, где видели врага
+	if has_last and alert_t > 0.0:
+		alert_t -= delta
+		if alert_t <= 0.0:
+			has_last = false
+		if role == TeamAI.R_ANCHOR:
+			look_move = false
+			want_crouch = true
+			_face_point(last_known, delta, 3.0)
+			_reload_if_needed(0.5)
+			return 2.0
+		speed = 3.4
+		if _nav_to(last_known, delta):
+			has_last = false
+			alert_t = 0.0
+			idle_t = 1.2
+			if brain != null:
+				brain.report_clear(last_known)
+		_reload_if_needed(0.5)
+		return speed
+	# --- приказ от командира
+	var mode := str(order.get("mode", "move"))
+	var has_watch := order.has("watch")
+	var watch: Vector3 = order.get("watch", Vector3.ZERO)
+	var opos: Vector3
+	if order.has("pos"):
+		opos = order["pos"]
+	else:
+		opos = (game.call("goal_of", team) as Vector3) + goal_off
+	if idle_t > 0.0:
+		idle_t -= delta
+		if look_t <= 0.0:
+			look_move = false
+			yaw += sin(Time.get_ticks_msec() * 0.002 + float(get_instance_id() % 7)) * delta * 0.8
+		_reload_if_needed(1.0)
+		return speed
+	if mode == "hold":
+		if _flat_dist(opos) > 2.5:
+			_nav_to(opos, delta)
+			speed = 3.9
+		else:
+			# на позиции: сидим и держим угол
+			want_crouch = role == TeamAI.R_ANCHOR
+			if look_t <= 0.0:
+				look_move = false
+				if has_watch:
+					_scan_toward(watch, delta)
+				else:
+					yaw += sin(Time.get_ticks_msec() * 0.002 + float(get_instance_id() % 7)) * delta * 0.8
+		_reload_if_needed(1.0)
+		return speed
+	speed = 3.7 if mode == "move" else 3.2
+	if role == TeamAI.R_SUPPORT and mode == "move" and _flat_dist(opos) > 12.0:
+		speed = 4.4   # поддержка догоняет штурмовика
+	if _nav_to(opos, delta):
+		idle_t = randf_range(1.0, 2.5)
+		if mode == "hunt" and brain != null:
+			brain.report_clear(opos)
+	elif mode == "hunt" and has_watch and look_t <= 0.0 and _flat_dist(watch) < 28.0:
+		# рядом с контактом — идём с наведённым в сторону врага оружием
+		look_move = false
+		_face_point(watch, delta, 4.0)
+	_reload_if_needed(1.0)
+	return speed
