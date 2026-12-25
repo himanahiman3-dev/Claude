@@ -33,6 +33,7 @@ var loading_layer: CanvasLayer
 var loading_label: Label
 var debug_t := 0.0
 var shared_enemy := [null, null]
+var team_ai: Array = []   # командные «мозги» ботов (по одному на команду)
 
 
 func _ready() -> void:
@@ -244,9 +245,15 @@ func _nav_snap(p: Vector3) -> Vector3:
 	return NavigationServer3D.map_get_closest_point(nav_region.get_navigation_map(), p)
 
 
+func nav_snap(p: Vector3) -> Vector3:
+	return _nav_snap(p)
+
+
 func start_round() -> void:
 	round_no += 1
 	_clear_round()
+	if team_ai.is_empty():
+		team_ai = [TeamAI.new(self, 0), TeamAI.new(self, 1)]
 	var bw := ["ak47", "m4", "ak47", "m4", "shotgun", "pistol"]
 	for t in 2:
 		var spawns: Array[Vector3] = map.blue_spawns if t == 0 else map.red_spawns
@@ -296,6 +303,13 @@ func start_round() -> void:
 	round_t = ROUND_TIME
 	_pick_goal(0)
 	_pick_goal(1)
+	# каждой команде раздаём роли (штурм / поддержка / фланг / якорь / резерв)
+	for t in 2:
+		var bots: Array = []
+		for s in soldiers[t]:
+			if not s.is_player:
+				bots.append(s)
+		(team_ai[t] as TeamAI).assign_roles(bots)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	hud.banner("РАУНД %d" % round_no, "Приготовьтесь…  [WASD] движение  [ЛКМ] огонь  [ПКМ] прицел  [R] перезарядка  [1/2] оружие", FREEZE_TIME)
 	print("[game] round %d started" % round_no)
@@ -363,10 +377,9 @@ func notify_shot(shooter: Soldier) -> void:
 
 
 func share_enemy(team: int, enemy: Soldier) -> void:
-	# напарники узнают о враге
-	for m in alive_of(team):
-		if m is Bot and m.target == null and m.global_position.distance_to(enemy.global_position) < 45.0:
-			(m as Bot).hear(enemy.global_position)
+	# напарники узнают о враге через командный мозг (приказы раздаёт TeamAI)
+	if team_ai.size() > team:
+		(team_ai[team] as TeamAI).report_seen(enemy, null)
 
 
 func goal_of(team: int) -> Vector3:
@@ -510,6 +523,8 @@ func _process(delta: float) -> void:
 	var ar := alive_of(1).size()
 	match state:
 		"freeze":
+			for t in 2:
+				(team_ai[t] as TeamAI).update(delta)
 			state_t -= delta
 			if state_t <= 0.0:
 				state = "live"
@@ -520,6 +535,7 @@ func _process(delta: float) -> void:
 		"live":
 			round_t -= delta
 			for t in 2:
+				(team_ai[t] as TeamAI).update(delta)
 				goal_t[t] -= delta
 				if goal_t[t] <= 0.0:
 					_pick_goal(t)
@@ -538,7 +554,7 @@ func _process(delta: float) -> void:
 			for t in 2:
 				for s in soldiers[t]:
 					if is_instance_valid(s) and s.alive:
-						print("   bot t%d %s at (%.0f, %.0f) speed %.1f hp %.0f" % [t, s.callsign, s.global_position.x, s.global_position.z, s.speed_h, s.health])
+						print("   bot t%d %s [%s] at (%.0f, %.0f) speed %.1f hp %.0f" % [t, s.callsign, (s as Bot).role_name() if s is Bot else "игрок", s.global_position.x, s.global_position.z, s.speed_h, s.health])
 
 
 func toggle_pause() -> void:
