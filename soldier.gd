@@ -50,6 +50,8 @@ var cap_shape: CapsuleShape3D
 var step_t := 0.0
 var shots_fired := 0
 var skin_col := Color(0.8, 0.6, 0.45)
+var dmg_mul := 1.0        # множитель урона стрелка (у ботов < 1)
+var head_cap := 99.0      # потолок множителя хедшота (у ботов ограничен)
 
 var custom_mesh: Node3D
 var anim_player: AnimationPlayer
@@ -793,10 +795,10 @@ func _hitscan(origin: Vector3, dir: Vector3, d: Dictionary, draw_tracer: bool) -
 			var head: bool = rel_y > sdr.head_threshold()
 			var mult := 1.0
 			if head:
-				mult = float(d["head"])
+				mult = minf(float(d["head"]), head_cap)
 			elif rel_y < 0.75:
 				mult = 0.75
-			var dmg := float(d["dmg"]) * fall * mult
+			var dmg := float(d["dmg"]) * fall * mult * dmg_mul
 			var was_alive := sdr.alive
 			sdr.take_damage(dmg, self, str(weapons[cur]), head, dir)
 			on_hit_confirm(sdr, head, was_alive and not sdr.alive)
