@@ -29,6 +29,10 @@ var frozen := false
 var model: Node3D
 var parts := {}
 var weapon_node: Node3D
+var weapon_rest_position := Vector3.ZERO
+var weapon_rest_rotation := Vector3.ZERO
+var weapon_kick := 0.0
+var weapon_kick_side := 0.0
 var muzzle: Node3D
 var flash_root: Node3D
 var flash_t := 0.0
@@ -373,6 +377,10 @@ func equip(i: int) -> void:
 	var torso: Node3D = parts["torso"]
 	torso.add_child(weapon_node)
 	weapon_node.position = d["wpos"]
+	weapon_rest_position = weapon_node.position
+	weapon_rest_rotation = weapon_node.rotation
+	weapon_kick = 0.0
+	weapon_kick_side = 0.0
 	_aim_arms(d)
 	muzzle = weapon_node.get_node("Muzzle")
 	_make_flash()
@@ -477,7 +485,7 @@ func start_reload() -> void:
 		return
 	reloading = true
 	reload_t = float(d["reload"])
-	Sfx.play3d(game, "click", global_position + Vector3(0, 1.2, 0), -6.0, 30.0, 5.0)
+	Sfx.play3d(game, "reload_start", global_position + Vector3(0, 1.2, 0), -7.0, 34.0, 5.0)
 
 
 func _finish_reload() -> void:
@@ -487,7 +495,7 @@ func _finish_reload() -> void:
 	var take := mini(need, int(reserve[id]))
 	ammo[id] += take
 	reserve[id] -= take
-	Sfx.play3d(game, "click", global_position + Vector3(0, 1.2, 0), -4.0, 30.0, 5.0)
+	Sfx.play3d(game, "reload_finish", global_position + Vector3(0, 1.2, 0), -5.0, 34.0, 5.0)
 
 
 func apply_motion(delta: float, wish: Vector3, spd: float, accel := 45.0) -> void:
@@ -521,6 +529,14 @@ func animate(delta: float) -> void:
 	(parts["shin_r"] as Node3D).rotation.x = lerpf(-(0.55 + 0.45 * sin(phase + 1.3 + PI)) * amp * 1.2, -1.9, ct)
 	(parts["torso"] as Node3D).rotation.x = clampf(pitch, -1.0, 1.0) * 0.8
 	(parts["pelvis"] as Node3D).rotation.z = sin(phase) * 0.03 * amp
+	# Небольшая инерция оружия при ходьбе и возврат после выстрела.
+	if weapon_node != null and is_instance_valid(weapon_node):
+		weapon_kick = move_toward(weapon_kick, 0.0, delta * 3.6)
+		weapon_kick_side = move_toward(weapon_kick_side, 0.0, delta * 4.5)
+		var sway_x := sin(phase * 0.5) * 0.009 * amp
+		var sway_y := absf(cos(phase)) * 0.006 * amp
+		weapon_node.position = weapon_rest_position + Vector3(sway_x, sway_y, weapon_kick * 0.16)
+		weapon_node.rotation = weapon_rest_rotation + Vector3(weapon_kick * 0.32, weapon_kick_side * 0.22, weapon_kick_side * 0.32)
 
 	# Движение персонажа задаётся процедурными pivot-узлами выше.
 
@@ -562,8 +578,9 @@ func try_fire(origin: Vector3, dir: Vector3, spread_mul := 1.0) -> bool:
 	return true
 
 
-func on_fired(_d: Dictionary) -> void:
-	pass
+func on_fired(d: Dictionary) -> void:
+	weapon_kick = minf(weapon_kick + float(d["view_kick"]) * 2.8 + float(d["recoil"]) * 0.8, 0.32)
+	weapon_kick_side = clampf(weapon_kick_side + randf_range(-0.035, 0.035), -0.09, 0.09)
 
 
 func on_hit_confirm(_victim: Soldier, _head: bool, _killed: bool) -> void:

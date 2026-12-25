@@ -103,76 +103,46 @@ static func _bricks() -> void:
 	cache["t_brick_n"] = ImageTexture.create_from_image(hgt)
 
 
-## Автопоиск файлов Poly Haven (_diff_, _nor_, _rough_, _ao_) в папке.
-static func _load_pbr_folder(prefix: String, folder: String) -> bool:
-	var dir := DirAccess.open(folder)
-	if dir == null:
-		return false
-	var found_diff := false
-	dir.list_dir_begin()
-	var fn := dir.get_next()
-	while fn != "":
-		if not dir.current_is_dir() and not fn.ends_with(".import") and not fn.ends_with(".md5"):
-			var low := fn.to_lower()
-			var full := folder.path_join(fn)
-			if ("_diff_" in low or "_col_" in low or "_albedo" in low) and ResourceLoader.exists(full):
-				cache[prefix] = load(full)
-				found_diff = true
-			elif ("_nor_gl_" in low or "_nor_" in low or "_normal" in low) and ResourceLoader.exists(full):
-				cache[prefix + "_n"] = load(full)
-			elif ("_rough_" in low or "_roughness" in low) and ResourceLoader.exists(full):
-				cache[prefix + "_r"] = load(full)
-			elif ("_ao_" in low or "_ambient" in low) and ResourceLoader.exists(full):
-				cache[prefix + "_ao"] = load(full)
-		fn = dir.get_next()
-	dir.list_dir_end()
-	return found_diff
-
-
 static func init() -> void:
 	if st.inited:
 		return
 	st.inited = true
 
-	# 1. Пробуем загрузить скачанные фотореалистичные 2K PBR-текстуры из папок
-	var has_ground := _load_pbr_folder("t_ground", "res://textures/grass") or _load_pbr_folder("t_ground", "res://textures/soil")
-	var has_asphalt := _load_pbr_folder("t_asphalt", "res://textures/asphalt")
-	var has_concrete := _load_pbr_folder("t_concrete", "res://textures/concrete") or _load_pbr_folder("t_concrete", "res://textures/walls")
-	var has_brick := _load_pbr_folder("t_brick", "res://textures/brick")
-	var has_wood := _load_pbr_folder("t_wood", "res://textures/wood")
-	var has_metal := _load_pbr_folder("t_metal", "res://textures/metal")
+	# Все текстуры генерируются локально из FastNoiseLite и Image, без внешних пакетов.
+	_noise("t_ground", 3, 0.0042,
+		PackedFloat32Array([0.0, 0.22, 0.48, 0.72, 1.0]),
+		PackedColorArray([Color(0.115, 0.145, 0.095), Color(0.20, 0.225, 0.13), Color(0.31, 0.30, 0.19), Color(0.39, 0.35, 0.22), Color(0.27, 0.245, 0.17)]), false, 6)
+	_normal("t_ground_n", 4, 0.035, 1.8, 6)
 
-	# 2. Если какой-то папки ещё нет — генерируем процедурную текстуру как запасной вариант
-	if not has_ground:
-		_noise("t_ground", 3, 0.0035,
-			PackedFloat32Array([0.0, 0.35, 0.6, 1.0]),
-			PackedColorArray([Color(0.2, 0.26, 0.1), Color(0.3, 0.34, 0.14), Color(0.42, 0.37, 0.2), Color(0.35, 0.28, 0.16)]), false, 5)
-		_normal("t_ground_n", 4, 0.02, 5.0)
-	if not has_asphalt:
-		_noise("t_asphalt", 5, 0.03,
-			PackedFloat32Array([0.0, 0.5, 1.0]),
-			PackedColorArray([Color(0.1, 0.1, 0.11), Color(0.17, 0.17, 0.18), Color(0.24, 0.24, 0.25)]), false, 5)
-	if not has_concrete:
-		_noise("t_concrete", 6, 0.006,
-			PackedFloat32Array([0.0, 0.5, 1.0]),
-			PackedColorArray([Color(0.55, 0.55, 0.53), Color(0.72, 0.72, 0.7), Color(0.85, 0.84, 0.82)]), false, 5)
-		_normal("t_concrete_n", 7, 0.03, 3.0)
-	if not has_wood:
-		_noise("t_wood", 8, 0.004,
-			PackedFloat32Array([0.0, 0.5, 1.0]),
-			PackedColorArray([Color(0.28, 0.17, 0.08), Color(0.42, 0.27, 0.13), Color(0.5, 0.34, 0.18)]), false, 4)
-	if not has_brick:
-		_bricks()
-	if not has_metal:
-		cache["t_metal"] = cache.get("t_concrete")
-		cache["t_metal_n"] = cache.get("t_concrete_n")
+	_noise("t_asphalt", 5, 0.052,
+		PackedFloat32Array([0.0, 0.28, 0.55, 0.78, 1.0]),
+		PackedColorArray([Color(0.055, 0.06, 0.063), Color(0.105, 0.108, 0.11), Color(0.15, 0.15, 0.15), Color(0.19, 0.19, 0.185), Color(0.12, 0.125, 0.125)]), false, 6)
+	_normal("t_asphalt_n", 14, 0.065, 1.15, 5)
 
-	_noise("t_camo0", 9, 0.0035,
-		PackedFloat32Array([0.0, 0.38, 0.62]),
-		PackedColorArray([Color(0.06, 0.08, 0.13), Color(0.13, 0.17, 0.25), Color(0.04, 0.05, 0.08)]), true, 3)
-	_noise("t_camo1", 10, 0.0035,
-		PackedFloat32Array([0.0, 0.38, 0.62]),
-		PackedColorArray([Color(0.36, 0.31, 0.2), Color(0.25, 0.29, 0.17), Color(0.15, 0.14, 0.09)]), true, 3)
+	_noise("t_concrete", 6, 0.008,
+		PackedFloat32Array([0.0, 0.28, 0.55, 0.78, 1.0]),
+		PackedColorArray([Color(0.31, 0.32, 0.31), Color(0.43, 0.44, 0.42), Color(0.56, 0.56, 0.53), Color(0.67, 0.66, 0.63), Color(0.48, 0.49, 0.47)]), false, 6)
+	_normal("t_concrete_n", 7, 0.032, 1.6, 6)
+
+	_noise("t_wood", 8, 0.012,
+		PackedFloat32Array([0.0, 0.3, 0.56, 0.82, 1.0]),
+		PackedColorArray([Color(0.13, 0.078, 0.038), Color(0.25, 0.145, 0.065), Color(0.36, 0.22, 0.105), Color(0.45, 0.29, 0.15), Color(0.29, 0.17, 0.08)]), false, 5)
+	_normal("t_wood_n", 15, 0.018, 0.85, 5)
+
+	_bricks()
+
+	_noise("t_metal", 16, 0.028,
+		PackedFloat32Array([0.0, 0.28, 0.55, 0.8, 1.0]),
+		PackedColorArray([Color(0.10, 0.115, 0.12), Color(0.17, 0.18, 0.18), Color(0.25, 0.26, 0.255), Color(0.31, 0.315, 0.30), Color(0.18, 0.19, 0.19)]), false, 5)
+	_normal("t_metal_n", 17, 0.04, 0.9, 5)
+
+	# Пятнистый камуфляж для процедурной формы двух фракций.
+	_noise("t_camo0", 9, 0.0048,
+		PackedFloat32Array([0.0, 0.28, 0.50, 0.72, 1.0]),
+		PackedColorArray([Color(0.035, 0.045, 0.055), Color(0.075, 0.09, 0.105), Color(0.15, 0.17, 0.18), Color(0.055, 0.065, 0.07), Color(0.10, 0.115, 0.125)]), true, 4)
+	_noise("t_camo1", 10, 0.0043,
+		PackedFloat32Array([0.0, 0.25, 0.49, 0.72, 1.0]),
+		PackedColorArray([Color(0.12, 0.12, 0.09), Color(0.25, 0.23, 0.16), Color(0.39, 0.34, 0.22), Color(0.18, 0.19, 0.12), Color(0.31, 0.27, 0.18)]), true, 4)
 
 
 static func loading_progress() -> float:
@@ -196,7 +166,7 @@ static func _tri_pbr(key: String, prefix: String, fallback_nrm: Texture2D, tint:
 	if nrm != null:
 		m.normal_enabled = true
 		m.normal_texture = nrm
-		m.normal_scale = 1.2
+		m.normal_scale = 0.9
 
 	var rgh: Texture2D = cache.get(prefix + "_r", null)
 	if rgh != null:
@@ -224,20 +194,19 @@ static func _tri_pbr(key: String, prefix: String, fallback_nrm: Texture2D, tint:
 static func env(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 	init()
 	var key := "env_%s_%s" % [kind, tint.to_html()]
-	var def_nrm: Texture2D = cache.get("t_concrete_n", null)
 	match kind:
 		"ground":
-			return _tri_pbr(key, "t_ground", def_nrm, tint, 0.35, 0.95, 0.0)
+			return _tri_pbr(key, "t_ground", cache.get("t_ground_n"), tint, 0.52, 0.93, 0.0)
 		"asphalt":
-			return _tri_pbr(key, "t_asphalt", def_nrm, tint, 0.35, 0.85, 0.0)
+			return _tri_pbr(key, "t_asphalt", cache.get("t_asphalt_n"), tint, 0.46, 0.88, 0.0)
 		"brick":
-			return _tri_pbr(key, "t_brick", def_nrm, tint, 0.4, 0.85, 0.0)
+			return _tri_pbr(key, "t_brick", cache.get("t_brick_n"), tint, 0.40, 0.86, 0.0)
 		"wood":
-			return _tri_pbr(key, "t_wood", def_nrm, tint, 0.65, 0.7, 0.0)
+			return _tri_pbr(key, "t_wood", cache.get("t_wood_n"), tint, 0.62, 0.74, 0.0)
 		"metal":
-			return _tri_pbr(key, "t_metal", def_nrm, tint, 0.45, 0.45, 0.65)
+			return _tri_pbr(key, "t_metal", cache.get("t_metal_n"), tint, 0.48, 0.48, 0.52)
 		_:
-			return _tri_pbr(key, "t_concrete", def_nrm, tint, 0.4, 0.9, 0.0)
+			return _tri_pbr(key, "t_concrete", cache.get("t_concrete_n"), tint, 0.43, 0.91, 0.0)
 
 
 static func uniform(team: int) -> StandardMaterial3D:

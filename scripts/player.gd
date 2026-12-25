@@ -28,13 +28,20 @@ var head_shake_total := 0.65
 
 func setup_player() -> void:
 	cam_pivot = Node3D.new()
-	cam_pivot.position = Vector3(0, 1.38, 0)
+	cam_pivot.position = Vector3(0, 1.30, 0)
 	add_child(cam_pivot)
 	cam = Camera3D.new()
-	cam.fov = 80.0
-	cam.near = 0.04
+	cam.fov = 94.0
+	cam.near = 0.035
 	cam.far = 500.0
 	cam.cull_mask = 1048575 & ~2
+	var camera_attributes := CameraAttributesPractical.new()
+	camera_attributes.auto_exposure_enabled = true
+	camera_attributes.auto_exposure_scale = 0.82
+	camera_attributes.auto_exposure_speed = 0.45
+	camera_attributes.auto_exposure_min_sensitivity = 45.0
+	camera_attributes.auto_exposure_max_sensitivity = 160.0
+	cam.attributes = camera_attributes
 	cam_pivot.add_child(cam)
 	cam.make_current()
 	view = Node3D.new()
@@ -199,7 +206,7 @@ func on_head_damaged(_attacker: Soldier, _dmg: float, duration: float) -> void:
 
 
 func _update_camera(delta: float) -> void:
-	var base_y := 1.38 - 0.4 * crouch_t
+	var base_y := 1.30 - 0.37 * crouch_t
 	bob_t += speed_h * delta * (1.5 if sprinting else 1.9)
 	var k := clampf(speed_h / 4.0, 0.0, 1.5)
 	landed_dip = move_toward(landed_dip, 0.0, delta * 0.4)
@@ -227,9 +234,9 @@ func _update_camera(delta: float) -> void:
 	cam_pivot.rotation.x = pitch + kick_vis * 0.5 + shake_rot.x
 	cam_pivot.rotation.y = shake_rot.y
 	cam.rotation.z = sin(bob_t * 0.5) * 0.012 * k + (0.015 * sin(Time.get_ticks_msec() * 0.0017)) + shake_rot.z
-	var tf := 52.0 if aiming else 80.0
+	var tf := 59.0 if aiming else 94.0
 	if sprinting:
-		tf = 86.0
+		tf = 100.0
 	cam.fov = lerpf(cam.fov, tf, delta * 10.0)
 
 	sway = sway.lerp(Vector2(-mouse_delta.x, mouse_delta.y) * 0.0006, delta * 8.0)

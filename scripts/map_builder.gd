@@ -80,6 +80,68 @@ func _free_mesh(size: Vector3, pos: Vector3, mat: Material) -> void:
 	root.add_child(mi)
 
 
+func _detail_box(size: Vector3, pos: Vector3, mat: Material, rot_y: float = 0.0, shadow: bool = false) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation.y = rot_y
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	return mi
+
+
+func _detail_cylinder(radius: float, height: float, pos: Vector3, mat: Material, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = height
+	mesh.radial_segments = 16
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	return mi
+
+
+func _window_detail(axis: int, start: float, center: float, fixed: float, width: float, kind: String) -> void:
+	var frame := Mats.flat(Color(0.055, 0.065, 0.067), 0.72, 0.25)
+	var glass := Mats.flat(Color(0.085, 0.13, 0.145, 0.36), 0.16, 0.28)
+	var sill := Mats.env("concrete", Color(0.38, 0.39, 0.37))
+	var x := start + center
+	if kind == "window":
+		if axis == 0:
+			_detail_box(Vector3(width - 0.12, 1.18, 0.025), Vector3(x, 1.61, fixed), glass)
+			_detail_box(Vector3(0.065, 1.48, 0.09), Vector3(x - width * 0.5, 1.61, fixed), frame)
+			_detail_box(Vector3(0.065, 1.48, 0.09), Vector3(x + width * 0.5, 1.61, fixed), frame)
+			_detail_box(Vector3(width + 0.12, 0.07, 0.16), Vector3(x, 0.91, fixed), sill)
+			_detail_box(Vector3(width + 0.12, 0.065, 0.08), Vector3(x, 2.34, fixed), frame)
+			_detail_box(Vector3(0.035, 1.15, 0.035), Vector3(x, 1.61, fixed - 0.022), frame)
+			_detail_box(Vector3(width - 0.12, 0.035, 0.035), Vector3(x, 1.61, fixed - 0.024), frame)
+		else:
+			_detail_box(Vector3(0.025, 1.18, width - 0.12), Vector3(fixed, 1.61, x), glass)
+			_detail_box(Vector3(0.09, 1.48, 0.065), Vector3(fixed, 1.61, x - width * 0.5), frame)
+			_detail_box(Vector3(0.09, 1.48, 0.065), Vector3(fixed, 1.61, x + width * 0.5), frame)
+			_detail_box(Vector3(0.16, 0.07, width + 0.12), Vector3(fixed, 0.91, x), sill)
+			_detail_box(Vector3(0.08, 0.065, width + 0.12), Vector3(fixed, 2.34, x), frame)
+			_detail_box(Vector3(0.035, 1.15, 0.035), Vector3(fixed - 0.022, 1.61, x), frame)
+			_detail_box(Vector3(0.035, 0.035, width - 0.12), Vector3(fixed - 0.024, 1.61, x), frame)
+	else:
+		if axis == 0:
+			_detail_box(Vector3(0.10, 2.42, 0.13), Vector3(x - width * 0.5, 1.21, fixed), frame)
+			_detail_box(Vector3(0.10, 2.42, 0.13), Vector3(x + width * 0.5, 1.21, fixed), frame)
+			_detail_box(Vector3(width + 0.12, 0.12, 0.14), Vector3(x, 2.42, fixed), frame)
+		else:
+			_detail_box(Vector3(0.13, 2.42, 0.10), Vector3(fixed, 1.21, x - width * 0.5), frame)
+			_detail_box(Vector3(0.13, 2.42, 0.10), Vector3(fixed, 1.21, x + width * 0.5), frame)
+			_detail_box(Vector3(0.14, 0.12, width + 0.12), Vector3(fixed, 2.42, x), frame)
+
+
 func _occupy(cx: float, cz: float, w: float, d: float, margin := 1.5) -> void:
 	occupied.append(Rect2(cx - w * 0.5 - margin, cz - d * 0.5 - margin, w + margin * 2.0, d + margin * 2.0))
 
@@ -153,6 +215,7 @@ func _wall(axis: int, start: float, length: float, fixed: float, openings: Array
 		else:
 			_wpiece(axis, start, a, b, 0.0, 0.95, fixed, mat, th)
 			_wpiece(axis, start, a, b, 2.3, h, fixed, mat, th)
+		_window_detail(axis, start, c, fixed, w, kind)
 		cursor = b
 	if cursor < length:
 		_wpiece(axis, start, cursor, length, 0.0, h, fixed, mat, th)
@@ -222,22 +285,42 @@ func _house(cx: float, cz: float, w: float, d: float) -> void:
 	if d > 10.5 and rng.randf() < 0.6:
 		var pz := rng.randf_range(d * 0.4, d * 0.6)
 		_wall(0, x0, w * 0.5, z0 + pz, [[w * 0.25, 1.8, "door"]], inner, WALL_H, 0.2)
-	# крыша
-	var roof := Mats.env("concrete", Color(0.35, 0.33, 0.32))
+	# Интерьер: изношенная стяжка, плинтус, трещины/пятна и мелкая инженерка.
+	var floor_mat := Mats.env("concrete", Color(0.48, 0.48, 0.45))
+	_detail_box(Vector3(w - 0.55, 0.025, d - 0.55), Vector3(cx, 0.025, cz), floor_mat)
+	var trim := Mats.flat(Color(0.19, 0.20, 0.19), 0.86)
+	_detail_box(Vector3(w - 0.3, 0.09, 0.08), Vector3(cx, 0.08, z0 + 0.13), trim)
+	_detail_box(Vector3(w - 0.3, 0.09, 0.08), Vector3(cx, 0.08, z0 + d - 0.13), trim)
+	_detail_box(Vector3(0.08, 0.09, d - 0.3), Vector3(x0 + 0.13, 0.08, cz), trim)
+	_detail_box(Vector3(0.08, 0.09, d - 0.3), Vector3(x0 + w - 0.13, 0.08, cz), trim)
+	# Фасадные пояса и угловые накладки.
+	var corner := Mats.env("concrete", Color(0.31, 0.32, 0.31))
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_detail_box(Vector3(0.14, WALL_H + 0.08, 0.14), Vector3(cx + sx * (w * 0.5 - 0.06), WALL_H * 0.5, cz + sz * (d * 0.5 - 0.06)), corner)
+	# крыша и низкий парапет.
+	var roof := Mats.env("concrete", Color(0.31, 0.32, 0.31))
 	_solid(Vector3(w + 0.8, 0.3, d + 0.8), Vector3(cx, WALL_H + 0.15, cz), roof)
 	_solid(Vector3(w + 0.8, 0.5, 0.2), Vector3(cx, WALL_H + 0.55, z0 - 0.3), roof, false)
 	_solid(Vector3(w + 0.8, 0.5, 0.2), Vector3(cx, WALL_H + 0.55, z0 + d + 0.3), roof, false)
-	# свет и мебель
-	_light(Vector3(cx - w * 0.25, WALL_H - 0.4, cz), 11.0, 1.4)
-	_light(Vector3(cx + w * 0.25, WALL_H - 0.4, cz), 11.0, 1.4)
+	# вентиляционные короба и вытяжная труба.
+	var hvac := Mats.flat(Color(0.23, 0.25, 0.25), 0.78, 0.22)
+	_detail_box(Vector3(1.35, 0.48, 0.85), Vector3(cx + w * 0.23, WALL_H + 0.53, cz - d * 0.18), hvac)
+	_detail_box(Vector3(1.12, 0.07, 0.68), Vector3(cx + w * 0.23, WALL_H + 0.80, cz - d * 0.18), trim)
+	_detail_cylinder(0.12, 0.75, Vector3(cx - w * 0.24, WALL_H + 0.51, cz + d * 0.20), trim)
+	# свет и мебель/стеллажи.
+	_light(Vector3(cx - w * 0.25, WALL_H - 0.4, cz), 11.0, 1.0)
+	_light(Vector3(cx + w * 0.25, WALL_H - 0.4, cz), 11.0, 1.0)
 	var wood := Mats.env("wood")
 	for i in rng.randi_range(2, 4):
 		var fx := cx + rng.randf_range(-w * 0.35, w * 0.35)
 		var fz := cz + rng.randf_range(-d * 0.3, d * 0.3)
 		if rng.randf() < 0.5:
 			_solid(Vector3(1.6, 0.8, 0.9), Vector3(fx, 0.4, fz), wood)
+			_detail_box(Vector3(1.68, 0.06, 0.96), Vector3(fx, 0.83, fz), trim)
 		else:
 			_solid(Vector3(1.0, 1.0, 1.0), Vector3(fx, 0.5, fz), wood)
+			_detail_box(Vector3(0.96, 0.06, 0.96), Vector3(fx, 1.03, fz), trim)
 	pois.append(Vector3(cx, 0.2, z0 - 3.0))
 	pois.append(Vector3(cx, 0.2, z0 + d + 3.0))
 	pois.append(Vector3(cx, 0.2, cz))
@@ -270,8 +353,25 @@ func _warehouse(cx: float, cz: float) -> void:
 	_wall(1, z0, d, x0, [[d * 0.5, 3.0, "door"]], mat, h)
 	_wall(1, z0, d, x0 + w, [[d * 0.4, 3.0, "door"], [d * 0.8, 1.8, "window"]], mat, h)
 	_solid(Vector3(w + 0.6, 0.3, d + 0.6), Vector3(cx, h + 0.15, cz), Mats.env("metal", Color(0.3, 0.32, 0.34)))
+	# Стальные рёбра стен, фермы крыши, водосток и световые фонари.
+	var rib := Mats.flat(Color(0.20, 0.225, 0.23), 0.68, 0.34)
+	for i in range(1, 12):
+		var rx := x0 + float(i) * w / 12.0
+		_detail_box(Vector3(0.055, h - 0.2, 0.09), Vector3(rx, h * 0.5, z0 - 0.055), rib)
+		_detail_box(Vector3(0.055, h - 0.2, 0.09), Vector3(rx, h * 0.5, z0 + d + 0.055), rib)
+	for i in range(1, 7):
+		var rz := z0 + float(i) * d / 7.0
+		_detail_box(Vector3(0.09, h - 0.2, 0.055), Vector3(x0 - 0.055, h * 0.5, rz), rib)
+		_detail_box(Vector3(0.09, h - 0.2, 0.055), Vector3(x0 + w + 0.055, h * 0.5, rz), rib)
+	for xoff in [-w * 0.32, 0.0, w * 0.32]:
+		_detail_box(Vector3(0.12, 0.12, d - 0.8), Vector3(cx + xoff, h + 0.02, cz), rib)
+	_detail_box(Vector3(1.0, 0.12, d - 1.0), Vector3(cx, h + 0.32, cz), Mats.flat(Color(0.12, 0.15, 0.16), 0.32, 0.12))
+	_detail_box(Vector3(0.16, 0.55, 0.16), Vector3(x0 + 0.25, h - 0.1, z0 + 0.25), rib)
+	_detail_box(Vector3(0.16, 0.55, 0.16), Vector3(x0 + w - 0.25, h - 0.1, z0 + 0.25), rib)
+	_detail_box(Vector3(0.16, 0.55, 0.16), Vector3(x0 + 0.25, h - 0.1, z0 + d - 0.25), rib)
+	_detail_box(Vector3(0.16, 0.55, 0.16), Vector3(x0 + w - 0.25, h - 0.1, z0 + d - 0.25), rib)
 	for i in 3:
-		_light(Vector3(cx - w * 0.3 + i * w * 0.3, h - 0.5, cz), 13.0, 1.6)
+		_light(Vector3(cx - w * 0.3 + i * w * 0.3, h - 0.5, cz), 13.0, 1.2)
 	var crate := Mats.env("wood", Color(0.9, 0.8, 0.7))
 	for i in rng.randi_range(6, 10):
 		var s := rng.randf_range(1.0, 1.9)
@@ -357,8 +457,8 @@ func _scatter() -> void:
 		tries += 1
 		var x := rng.randf_range(-92, 92)
 		var z := rng.randf_range(-92, 92)
-		var kind := rng.randi() % 4
-		var dims := Vector2(5.0, 2.4) if kind == 0 else Vector2(2.0, 2.0)
+		var kind := rng.randi() % 6
+		var dims := Vector2(5.0, 2.4) if kind == 0 else (Vector2(3.0, 2.6) if kind == 5 else Vector2(2.0, 2.0))
 		if absf(z) > 80 and absf(x) < 30:
 			continue
 		if not _is_free(x, z, dims.x + 2, dims.y + 2):
@@ -373,12 +473,13 @@ func _scatter() -> void:
 		elif kind == 2:
 			var br := _solid(Vector3(3.0, 1.0, 0.7), Vector3(x, 0.5, z), Mats.env("concrete", Color(0.85, 0.85, 0.82)))
 			br.rotation.y = rng.randf() * PI
-		else:
+		elif kind == 3:
 			var barrel := MeshInstance3D.new()
 			var cm := CylinderMesh.new()
 			cm.top_radius = 0.4
 			cm.bottom_radius = 0.4
 			cm.height = 1.0
+			cm.radial_segments = 24
 			barrel.mesh = cm
 			barrel.material_override = Mats.flat(cols[rng.randi() % cols.size()], 0.45, 0.6)
 			var sb := StaticBody3D.new()
@@ -392,6 +493,24 @@ func _scatter() -> void:
 			cs.shape = sh
 			sb.add_child(cs)
 			root.add_child(sb)
+			_detail_cylinder(0.015, 0.08, Vector3(x, 1.02, z), Mats.flat(Color(0.07, 0.075, 0.075), 0.45, 0.62))
+		elif kind == 4:
+			# Обломки кирпича и бетона — визуальные мелочи без лишней коллизии.
+			var rubble := Mats.env("concrete", Color(0.43, 0.43, 0.40))
+			for piece in 5:
+				var rr := Vector3(rng.randf_range(0.12, 0.38), rng.randf_range(0.07, 0.2), rng.randf_range(0.12, 0.34))
+				var rp := Vector3(x + rng.randf_range(-0.7, 0.7), rr.y * 0.5, z + rng.randf_range(-0.7, 0.7))
+				_detail_box(rr, rp, rubble, rng.randf_range(-PI, PI))
+			# Раздавленная деревянная палета рядом с обломками.
+			for plank in 3:
+				_detail_box(Vector3(0.85, 0.07, 0.12), Vector3(x, 0.09, z - 0.28 + float(plank) * 0.28), Mats.env("wood"), rng.randf_range(-0.08, 0.08))
+		else:
+			# Низкое дорожное ограждение с отражателями.
+			var rail := Mats.flat(Color(0.22, 0.24, 0.23), 0.75, 0.12)
+			var yellow := Mats.flat(Color(0.74, 0.55, 0.10), 0.62)
+			_detail_box(Vector3(2.7, 0.16, 0.17), Vector3(x, 0.68, z), rail, rng.randf_range(-0.1, 0.1))
+			for mark in 4:
+				_detail_box(Vector3(0.12, 0.18, 0.19), Vector3(x - 1.0 + float(mark) * 0.66, 0.70, z), yellow)
 		occupied.append(Rect2(x - dims.x * 0.5 - 0.5, z - dims.y * 0.5 - 0.5, dims.x + 1.0, dims.y + 1.0))
 		made += 1
 		if made % 6 == 0:
@@ -409,10 +528,28 @@ func _car(x: float, z: float, col: Color, rot: float) -> void:
 	Util.box(body, Vector3(4.4, 0.7, 1.9), Vector3(0, 0.65, 0), paint)
 	Util.box(body, Vector3(2.4, 0.65, 1.7), Vector3(-0.2, 1.3, 0), glass)
 	Util.box(body, Vector3(2.2, 0.08, 1.75), Vector3(-0.2, 1.65, 0), paint)
+	var bumper := Mats.flat(Color(0.035, 0.04, 0.042), 0.72, 0.28)
+	var lamp := Mats.flat(Color(0.78, 0.69, 0.48), 0.28, 0.05, true)
+	var tail := Mats.flat(Color(0.42, 0.055, 0.025), 0.35, 0.04, true)
+	Util.box(body, Vector3(4.25, 0.16, 0.18), Vector3(0, 0.42, -0.99), bumper)
+	Util.box(body, Vector3(4.25, 0.16, 0.18), Vector3(0, 0.42, 0.99), bumper)
+	Util.box(body, Vector3(0.82, 0.34, 0.04), Vector3(0, 0.70, -0.99), tire)
+	for side in [-1.0, 1.0]:
+		Util.box(body, Vector3(0.46, 0.20, 0.035), Vector3(float(side) * 1.55, 0.83, -0.985), lamp)
+		Util.box(body, Vector3(0.38, 0.16, 0.035), Vector3(float(side) * 1.55, 0.78, 0.985), tail)
+		Util.box(body, Vector3(0.08, 0.12, 0.30), Vector3(float(side) * 2.15, 1.2, 0.0), paint)
+		Util.box(body, Vector3(0.25, 0.12, 0.14), Vector3(float(side) * 1.24, 1.34, 0.0), bumper)
+		Util.box(body, Vector3(0.025, 0.46, 0.03), Vector3(float(side) * 0.55, 1.29, -0.85), paint)
+	for side in [-1.0, 1.0]:
+		Util.box(body, Vector3(0.035, 0.20, 0.70), Vector3(float(side) * 1.92, 0.93, 0.0), bumper)
 	for sx in [-1.4, 1.4]:
 		for sz in [-0.9, 0.9]:
-			var wh := Util.cyl(body, 0.35, 0.25, Vector3(sx, 0.35, sz), tire, 1, false, 14)
+			var wh := Util.cyl(body, 0.35, 0.25, Vector3(sx, 0.35, sz), tire, 1, false, 20)
 			wh.rotation_degrees.x = 90
+			var hub := Util.cyl(body, 0.16, 0.27, Vector3(sx, 0.35, sz * 1.045), bumper, 1, false, 16)
+			hub.rotation_degrees.x = 90
+			var hub_inner := Util.cyl(body, 0.055, 0.285, Vector3(sx, 0.35, sz * 1.06), paint, 1, false, 12)
+			hub_inner.rotation_degrees.x = 90
 	var cs := CollisionShape3D.new()
 	var bs := BoxShape3D.new()
 	bs.size = Vector3(4.4, 1.6, 1.9)

@@ -40,6 +40,7 @@ var wish_dir := Vector3.ZERO
 var look_move := true
 var visible_enemies := 0
 var recent_dmg := 0.0
+var suppression := 0.0
 var look_pos := Vector3.ZERO
 var look_t := 0.0
 # укрытие
@@ -203,6 +204,10 @@ func hear(pos: Vector3) -> void:
 	var noisy := pos + Vector3(randf_range(-1.0, 1.0), 0, randf_range(-1.0, 1.0)) * (2.0 + d * 0.12)
 	look_pos = noisy
 	look_t = 1.2
+	suppression = maxf(suppression, clampf(1.0 - d / 48.0, 0.12, 0.85))
+	if d < 24.0 and not has_cover and cover_search_t <= 0.0 and randf() < 0.28:
+		cover_search_t = 2.0
+		_find_cover(noisy)
 	var brain := _brain()
 	if brain != null:
 		brain.call("report_sound", noisy)
@@ -356,6 +361,7 @@ func _act(delta: float) -> void:
 	wish_dir = Vector3.ZERO
 	look_move = true
 	recent_dmg = maxf(0.0, recent_dmg - 15.0 * delta)
+	suppression = move_toward(suppression, 0.0, delta * 0.22)
 	cover_search_t -= delta
 	if look_t > 0.0:
 		look_t -= delta
@@ -396,7 +402,7 @@ func _fight(delta: float) -> float:
 	jitter_t -= delta
 	if jitter_t <= 0.0:
 		jitter_t = 0.35
-		var mag := (1.0 - skill) * 1.0 * clampf(1.0 - seen_time * 0.2, 0.3, 1.0)
+		var mag := ((1.0 - skill) * 1.0 + suppression * 0.45) * clampf(1.0 - seen_time * 0.2, 0.3, 1.0)
 		aim_jitter = Vector3(randf_range(-1, 1), randf_range(-0.6, 0.6), randf_range(-1, 1)) * mag
 	var aim_p := (target.head_pos() if aim_head else target.chest_pos()) + aim_jitter
 	var to := aim_p - eye
@@ -443,7 +449,8 @@ func _fight(delta: float) -> float:
 	burst_pause -= delta
 	var tol := clampf(0.6 / maxf(dist, 1.0), 0.02, 0.12)
 	var aligned := forward().dot(aim_dir) > cos(tol)
-	if react_t <= 0.0 and burst_pause <= 0.0 and aligned and dist <= eff and speed_h < 1.8 and not cover_running:
+	var lane_clear := _los(eye, aim_p)
+	if react_t <= 0.0 and burst_pause <= 0.0 and aligned and lane_clear and dist <= eff and speed_h < 1.8 and not cover_running:
 		# чем дальше цель — тем шире разброс
 		var mul := (2.0 - skill * 0.8) * (1.0 + dist / 40.0)
 		if want_crouch:

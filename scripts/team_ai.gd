@@ -17,9 +17,9 @@ const R_ANCHOR := 3
 const R_ROTATE := 4
 const ROLE_NAMES := ["Штурм", "Поддержка", "Фланг", "Якорь", "Резерв"]
 
-const CONTACT_TTL := 12.0   # сколько секунд помним увиденного врага
-const SOUND_TTL := 6.0      # сколько секунд помним звук выстрела
-const PLAN_STEP := 0.4      # как часто пересчитываем приказы
+const CONTACT_TTL := 15.0   # сколько секунд помним увиденного врага
+const SOUND_TTL := 8.0      # сколько секунд помним звук выстрела
+const PLAN_STEP := 0.32     # как часто пересчитываем приказы
 
 var game: Node3D
 var team := 0
@@ -105,6 +105,8 @@ func order_for(b) -> Dictionary:
 
 # ------------------------------------------------------------ разведданные
 func report_seen(enemy, _reporter) -> void:
+	if enemy == null or not is_instance_valid(enemy) or not enemy.alive:
+		return
 	contacts[enemy.get_instance_id()] = {"enemy": enemy, "pos": enemy.global_position, "t": now}
 
 

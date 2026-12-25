@@ -71,6 +71,7 @@ func _start_async() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	Mats.init()
+	Sfx.start_ambient(self, "wind", -34.0)
 	_environment()
 	_postfx()
 	world_root = Node3D.new()
@@ -125,52 +126,56 @@ func _environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(0.22, 0.42, 0.78)
-	sm.sky_horizon_color = Color(0.72, 0.78, 0.86)
-	sm.ground_horizon_color = Color(0.62, 0.64, 0.66)
-	sm.ground_bottom_color = Color(0.2, 0.22, 0.2)
-	sm.sun_angle_max = 25.0
+	# Нейтральное пасмурное небо вместо насыщенного синего — ближе к bodycam-референсу.
+	sm.sky_top_color = Color(0.19, 0.235, 0.27)
+	sm.sky_horizon_color = Color(0.58, 0.61, 0.61)
+	sm.ground_horizon_color = Color(0.39, 0.405, 0.39)
+	sm.ground_bottom_color = Color(0.12, 0.13, 0.125)
+	sm.sun_angle_max = 18.0
 	sky.sky_material = sm
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.75
+	env.ambient_light_energy = 0.52
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_white = 6.0
-	env.glow_enabled = quality_level >= 1
-	env.glow_intensity = 0.4
-	env.glow_bloom = 0.04
+	env.tonemap_white = 5.2
+	env.glow_enabled = quality_level >= 2
+	env.glow_intensity = 0.22
+	env.glow_bloom = 0.018
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.7, 0.76, 0.84)
-	env.fog_density = 0.0012
-	env.fog_sky_affect = 0.25
-	env.ssao_enabled = quality_level >= 2
-	env.ssao_radius = 1.2
-	env.ssao_intensity = 2.2
+	env.fog_light_color = Color(0.49, 0.52, 0.52)
+	env.fog_density = 0.0010
+	env.fog_sky_affect = 0.18
+	env.ssao_enabled = quality_level >= 1
+	env.ssao_radius = 0.9
+	env.ssao_intensity = 1.35
 	env.ssil_enabled = quality_level >= 2
-	env.ssil_radius = 3.0
-	env.ssil_intensity = 1.2
+	env.ssil_radius = 2.25
+	env.ssil_intensity = 0.62
 	env.ssr_enabled = quality_level >= 2
 	env.adjustment_enabled = true
-	env.adjustment_contrast = 1.06
-	env.adjustment_saturation = 1.08
+	env.adjustment_brightness = 0.98
+	env.adjustment_contrast = 1.12
+	env.adjustment_saturation = 0.86
 	we.environment = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42, -35, 0)
-	sun.light_color = Color(1.0, 0.94, 0.84)
-	sun.light_energy = 1.5
+	sun.rotation_degrees = Vector3(-34, -28, 0)
+	sun.light_color = Color(0.94, 0.93, 0.88)
+	sun.light_energy = 1.12
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 180.0
+	sun.directional_shadow_max_distance = 125.0
 	sun.directional_shadow_blend_splits = true
-	sun.shadow_bias = 0.02
+	sun.shadow_bias = 0.035
+	sun.shadow_normal_bias = 1.4
 	add_child(sun)
 	_sky_dome(sun)
 
+	# Максимальный режим держит полное разрешение и использует TAA без второго фильтра FXAA.
 	var vp := get_viewport()
 	vp.msaa_3d = Viewport.MSAA_4X if quality_level == 2 else (Viewport.MSAA_2X if quality_level == 1 else Viewport.MSAA_DISABLED)
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality_level >= 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if quality_level == 2 else (Viewport.SCREEN_SPACE_AA_FXAA if quality_level == 1 else Viewport.SCREEN_SPACE_AA_DISABLED)
 	vp.use_taa = quality_level == 2
 	vp.scaling_3d_scale = 1.0 if quality_level == 2 else (0.85 if quality_level == 1 else 0.7)
 
@@ -186,16 +191,41 @@ render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled;
 uniform vec3 sun_dir;
 varying vec3 wdir;
 void vertex() { wdir = normalize((MODEL_MATRIX * vec4(VERTEX, 0.0)).xyz); }
+float hash21(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+float noise2(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.5;
+	for (int i = 0; i < 4; i++) {
+		v += noise2(p) * a;
+		p *= 2.03;
+		a *= 0.5;
+	}
+	return v;
+}
 void fragment() {
 	vec3 d = normalize(wdir);
 	float h = clamp(d.y, 0.0, 1.0);
-	vec3 col = mix(vec3(0.95, 1.0, 1.15), vec3(0.28, 0.5, 0.95), pow(h, 0.5));
-	if (d.y < 0.0) { col = mix(vec3(0.95, 1.0, 1.15), vec3(0.5, 0.55, 0.55), clamp(-d.y * 4.0, 0.0, 1.0)); }
+	vec3 horizon = vec3(0.57, 0.60, 0.59);
+	vec3 zenith = vec3(0.20, 0.245, 0.275);
+	vec3 col = mix(horizon, zenith, pow(h, 0.62));
+	if (d.y < 0.0) {
+		col = mix(horizon, vec3(0.12, 0.135, 0.13), clamp(-d.y * 3.8, 0.0, 1.0));
+	}
 	float sd = max(dot(d, normalize(sun_dir)), 0.0);
-	col += vec3(1.0, 0.8, 0.5) * (pow(sd, 400.0) * 6.0 + pow(sd, 12.0) * 0.35);
-	vec2 uvc = d.xz / max(d.y + 0.25, 0.05);
-	float cl = sin(uvc.x * 1.7 + 1.3) * sin(uvc.y * 1.3 - 0.4) + sin(uvc.x * 3.9 - uvc.y * 2.7) * 0.5;
-	col = mix(col, vec3(1.1), smoothstep(0.55, 1.2, cl) * 0.45 * smoothstep(0.02, 0.35, d.y));
+	col += vec3(1.0, 0.91, 0.77) * (pow(sd, 260.0) * 2.2 + pow(sd, 10.0) * 0.12);
+	vec2 cloud_uv = d.xz / max(d.y + 0.38, 0.10);
+	float clouds = fbm(cloud_uv * 0.72 + vec2(2.4, 8.1));
+	float cloud_mask = smoothstep(0.48, 0.76, clouds) * smoothstep(0.015, 0.25, d.y);
+	col = mix(col, vec3(0.72, 0.735, 0.72), cloud_mask * 0.38);
 	ALBEDO = col;
 }
 """
@@ -225,8 +255,45 @@ func _postfx() -> void:
 	var cr := ColorRect.new()
 	cr.set_anchors_preset(Control.PRESET_FULL_RECT)
 	cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh := Shader.new()
+	sh.code = """
+shader_type canvas_item;
+uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_linear_mipmap;
+uniform float barrel_strength = 0.025;
+uniform float chromatic_strength = 0.0011;
+uniform float vignette_strength = 0.20;
+uniform float grain_strength = 0.018;
+uniform float sharpen_strength = 0.14;
+float hash21(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+void fragment() {
+	vec2 centered = UV - vec2(0.5);
+	float r2 = dot(centered, centered);
+	vec2 uv = UV + centered * r2 * barrel_strength;
+	vec2 radial = centered / max(length(centered), 0.0001);
+	vec2 ca = radial * chromatic_strength;
+	vec3 col;
+	col.r = texture(screen_texture, uv + ca).r;
+	col.g = texture(screen_texture, uv).g;
+	col.b = texture(screen_texture, uv - ca).b;
+	vec2 px = SCREEN_PIXEL_SIZE;
+	vec3 blur4 = (
+		texture(screen_texture, uv + vec2(px.x, 0.0)).rgb +
+		texture(screen_texture, uv - vec2(px.x, 0.0)).rgb +
+		texture(screen_texture, uv + vec2(0.0, px.y)).rgb +
+		texture(screen_texture, uv - vec2(0.0, px.y)).rgb
+	) * 0.25;
+	col += (col - blur4) * sharpen_strength;
+	float vignette = 1.0 - smoothstep(0.16, 0.56, r2) * vignette_strength;
+	float grain = (hash21(floor(UV / SCREEN_PIXEL_SIZE) + vec2(TIME * 37.0, TIME * 19.0)) - 0.5) * grain_strength;
+	float scan = sin(UV.y * 1800.0) * 0.002;
+	col = col * vignette + grain - scan;
+	COLOR = vec4(clamp(col, vec3(0.0), vec3(1.0)), 1.0);
+}
+"""
 	var mat := ShaderMaterial.new()
-	mat.shader = load("res://shaders/bodycam.gdshader")
+	mat.shader = sh
 	cr.material = mat
 	cl.add_child(cr)
 	add_child(cl)
@@ -420,12 +487,35 @@ func _pick_goal(team: int) -> void:
 	goal_t[team] = randf_range(18.0, 30.0)
 
 
-# ------------------------------------------------------------ эффекты (жёлтые трассеры-пиксели отключены)
-func add_tracer(_a: Vector3, _b: Vector3) -> void:
-	pass
+# ------------------------------------------------------------ эффекты
+func add_tracer(a: Vector3, b: Vector3) -> void:
+	var direction := b - a
+	var length := direction.length()
+	if length < 0.45:
+		return
+	var tracer := MeshInstance3D.new()
+	tracer.name = "BulletTracer"
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = 0.0022
+	mesh.bottom_radius = 0.0022
+	mesh.height = length
+	mesh.radial_segments = 5
+	mesh.rings = 1
+	tracer.mesh = mesh
+	tracer.transform = Transform3D(Util.basis_y(direction), (a + b) * 0.5)
+	tracer.material_override = Mats.flat(Color(1.0, 0.72, 0.37, 0.82), 0.24, 0.0, true)
+	tracer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(tracer)
+	get_tree().create_timer(0.055).timeout.connect(tracer.queue_free)
+
+
+var impact_sound_cd := 0.0
 
 
 func add_impact(pos: Vector3, normal: Vector3, flesh: bool) -> void:
+	if impact_sound_cd <= 0.0 and (flesh or randf() < 0.38):
+		Sfx.play3d(self, "flesh_impact" if flesh else "concrete_impact", pos, -8.0 if flesh else -11.0, 55.0, 8.0)
+		impact_sound_cd = 0.065
 	var p := CPUParticles3D.new()
 	p.emitting = false
 	p.one_shot = true
@@ -519,6 +609,7 @@ func _debug_shots(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	impact_sound_cd = maxf(0.0, impact_sound_cd - delta)
 	if hud == null or state == "loading":
 		return
 	_debug_shots(delta)
