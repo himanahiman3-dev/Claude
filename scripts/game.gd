@@ -334,15 +334,10 @@ func _reset_player() -> void:
 	if p.model != null and is_instance_valid(p.model):
 		p.model.queue_free()
 	p.model = null
-	p.custom_mesh = null
-	p.anim_player = null
-	p.hand_attach = null
 	p.weapon_node = null
 	p.muzzle = null
 	p.flash_root = null
 	p.parts.clear()
-	p.cur_anim = ""
-	p.has_valid_anims = false
 	p.head_hit_lock_t = 0.0
 	p.phase = 0.0
 	p.speed_h = 0.0

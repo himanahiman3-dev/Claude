@@ -1,21 +1,11 @@
 class_name Soldier
 extends CharacterBody3D
-## Базовый класс бойца: 3D-модель с отсечением гигантских вспомогательных мешей (камер/сцен), авто-масштабом и анимациями Mixamo.
+## Базовый класс бойца: геометрия, форма и экипировка создаются процедурно в GDScript.
 
 signal died(victim: Soldier, killer: Soldier, weapon: String, head: bool)
 
 const GRAV := 22.0
 const CROUCH_DROP := 0.37
-
-const SOLDIER_DIRS := ["res://models/soldiers/team0", "res://models/soldiers/team1"]
-const ANIM_DIR := "res://models/soldiers/anims"
-const ANIM_FILES := {
-	"walk": "Walking.fbx",
-	"walk_back": "Walking Backwards.fbx",
-	"run": "Run Forward.fbx",
-	"die": "Dying.fbx",
-	"hit_head": "Hit Reaction.fbx",
-}
 
 var game: Node3D
 var team := 0
@@ -53,12 +43,7 @@ var skin_col := Color(0.8, 0.6, 0.45)
 var dmg_mul := 1.0        # множитель урона стрелка (у ботов < 1)
 var head_cap := 99.0      # потолок множителя хедшота (у ботов ограничен)
 
-var custom_mesh: Node3D
-var anim_player: AnimationPlayer
-var hand_attach: BoneAttachment3D
 var head_hit_lock_t := 0.0
-var cur_anim := ""
-var has_valid_anims := false
 
 
 func init_soldier(t: int, wlist: Array, p: bool) -> void:
@@ -101,422 +86,280 @@ func _apply_layer_recursive(node: Node, layer: int) -> void:
 		_apply_layer_recursive(child, layer)
 
 
-static func _collect_textures_in_dir(dir_path: String, out: Array[String]) -> void:
-	var da := DirAccess.open(dir_path)
-	if da == null:
-		return
-	da.list_dir_begin()
-	var fn := da.get_next()
-	while fn != "":
-		if fn != "." and fn != "..":
-			var full := dir_path.path_join(fn)
-			if da.current_is_dir():
-				_collect_textures_in_dir(full, out)
-			elif not fn.ends_with(".import"):
-				var low := fn.to_lower()
-				if low.ends_with(".png") or low.ends_with(".jpg") or low.ends_with(".jpeg") or low.ends_with(".tga") or low.ends_with(".webp"):
-					out.append(full)
-		fn = da.get_next()
-	da.list_dir_end()
+## Все бойцы и их снаряжение создаются непосредственно из GDScript-примитивов.
+
+func _detail_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, layer: int) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mi.mesh = mesh
+	mi.position = pos
+	mi.material_override = mat
+	mi.layers = layer
+	parent.add_child(mi)
+	return mi
 
 
-static func _build_pbr_from_folder(folder: String, prefix_filter := "") -> StandardMaterial3D:
-	var files: Array[String] = []
-	_collect_textures_in_dir(folder, files)
-	if files.is_empty():
-		return null
-
-	var alb_path := ""
-	var nrm_path := ""
-	var rough_path := ""
-	var metal_path := ""
-	var ao_path := ""
-
-	for f in files:
-		var name_only := f.get_file().get_basename().to_lower()
-		if prefix_filter != "" and not (prefix_filter.to_lower() in name_only):
-			continue
-		if ("albedo" in name_only or "base" in name_only or "diff" in name_only or "color" in name_only) and alb_path == "":
-			alb_path = f
-		elif ("normal" in name_only or "nor" in name_only or "nrm" in name_only) and nrm_path == "":
-			nrm_path = f
-		elif ("rough" in name_only) and rough_path == "":
-			rough_path = f
-		elif ("metal" in name_only) and metal_path == "":
-			metal_path = f
-		elif ("_ao" in name_only or "ambient" in name_only or "occ" in name_only) and ao_path == "":
-			ao_path = f
-
-	if alb_path == "" and prefix_filter != "":
-		return _build_pbr_from_folder(folder, "")
-	if alb_path == "":
-		return null
-
-	var mat := StandardMaterial3D.new()
-	if ResourceLoader.exists(alb_path):
-		mat.albedo_texture = load(alb_path)
-	if nrm_path != "" and ResourceLoader.exists(nrm_path):
-		mat.normal_enabled = true
-		mat.normal_texture = load(nrm_path)
-	if rough_path != "" and ResourceLoader.exists(rough_path):
-		mat.roughness_texture = load(rough_path)
-		mat.roughness = 1.0
-	if metal_path != "" and ResourceLoader.exists(metal_path):
-		mat.metallic_texture = load(metal_path)
-		mat.metallic = 1.0
-	if ao_path != "" and ResourceLoader.exists(ao_path):
-		mat.ao_enabled = true
-		mat.ao_texture = load(ao_path)
-	return mat
+func _detail_sphere(parent: Node3D, radius: float, pos: Vector3, scale: Vector3, mat: Material, layer: int, segments: int = 28) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh.radial_segments = segments
+	mesh.rings = maxi(12, segments / 2)
+	mi.mesh = mesh
+	mi.position = pos
+	mi.scale = scale
+	mi.material_override = mat
+	mi.layers = layer
+	parent.add_child(mi)
+	return mi
 
 
-static func _apply_folder_textures(inst: Node3D, folder: String) -> void:
-	var default_mat := _build_pbr_from_folder(folder)
-	if default_mat == null:
-		return
-	for node in inst.find_children("*", "MeshInstance3D", true, false):
-		var mi := node as MeshInstance3D
-		if mi == null or mi.mesh == null:
-			continue
-		for surf in mi.mesh.get_surface_count():
-			var existing := mi.get_active_material(surf)
-			if existing is StandardMaterial3D and (existing as StandardMaterial3D).albedo_texture != null:
-				continue
-			var mat_name := ""
-			if existing != null and existing.resource_name != "":
-				mat_name = existing.resource_name
-			elif mi.mesh.surface_get_name(surf) != "":
-				mat_name = mi.mesh.surface_get_name(surf)
-			var specific := _build_pbr_from_folder(folder, mat_name) if mat_name != "" else null
-			mi.set_surface_override_material(surf, specific if specific != null else default_mat)
+func _detail_capsule(parent: Node3D, radius: float, height: float, pos: Vector3, mat: Material, layer: int) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CapsuleMesh.new()
+	mesh.radius = radius
+	mesh.height = maxf(height, radius * 2.0)
+	mesh.radial_segments = 24
+	mesh.rings = 8
+	mi.mesh = mesh
+	mi.position = pos
+	mi.material_override = mat
+	mi.layers = layer
+	parent.add_child(mi)
+	return mi
 
 
-static func _get_rel_transform(root: Node3D, target: Node3D) -> Transform3D:
-	var xf := Transform3D.IDENTITY
-	var cur_n: Node = target
-	while cur_n != null and cur_n != root:
-		if cur_n is Node3D:
-			xf = (cur_n as Node3D).transform * xf
-		cur_n = cur_n.get_parent()
-	return xf
+func _detail_cylinder(parent: Node3D, radius: float, height: float, pos: Vector3, mat: Material, layer: int, along_z: bool = false) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = height
+	mesh.radial_segments = 24
+	mesh.rings = 2
+	mi.mesh = mesh
+	mi.position = pos
+	if along_z:
+		mi.rotation_degrees.x = 90.0
+	mi.material_override = mat
+	mi.layers = layer
+	parent.add_child(mi)
+	return mi
 
 
-func _clean_and_fit_soldier(root: Node3D, target_h: float) -> void:
-	# 1. Считаем размер каждого меша отдельно и прячем фоновые плоскости/подставки, если они в 5+ раз больше самого персонажа
-	var meshes: Array[MeshInstance3D] = []
-	var heights: Array[float] = []
-	var min_char_h := 1e9
-
-	for node in root.find_children("*", "MeshInstance3D", true, false):
-		var mi := node as MeshInstance3D
-		if mi != null and mi.mesh != null:
-			var aabb: AABB = mi.mesh.get_aabb()
-			var xf: Transform3D = _get_rel_transform(root, mi)
-			var min_v := Vector3(1e9, 1e9, 1e9)
-			var max_v := Vector3(-1e9, -1e9, -1e9)
-			for corner in 8:
-				var pt: Vector3 = xf * aabb.get_endpoint(corner)
-				min_v = min_v.min(pt)
-				max_v = max_v.max(pt)
-			var ext := max_v - min_v
-			var h := maxf(ext.y, maxf(ext.x, ext.z))
-			if h > 0.0001:
-				meshes.append(mi)
-				heights.append(h)
-				# Ищем высоту меша со скелетом (самого персонажа)
-				if mi.skin != null or mi.get_parent() is Skeleton3D:
-					min_char_h = minf(min_char_h, h)
-
-	if min_char_h >= 1e8 and heights.size() > 0:
-		for h in heights:
-			min_char_h = minf(min_char_h, h)
-
-	for i in meshes.size():
-		if heights[i] > min_char_h * 3.5:
-			meshes[i].visible = false
-
-	# 2. Заново считаем габариты только по видимым мешам персонажа
-	var total_min := Vector3(1e9, 1e9, 1e9)
-	var total_max := Vector3(-1e9, -1e9, -1e9)
-	var found := false
-	for mi in meshes:
-		if not mi.visible:
-			continue
-		var aabb: AABB = mi.mesh.get_aabb()
-		var xf: Transform3D = _get_rel_transform(root, mi)
-		for corner in 8:
-			var pt: Vector3 = xf * aabb.get_endpoint(corner)
-			total_min = total_min.min(pt)
-			total_max = total_max.max(pt)
-			found = true
-
-	if not found:
-		return
-	var extent := total_max - total_min
-	var cur_h := maxf(extent.y, maxf(extent.x, extent.z))
-	if cur_h <= 0.0001:
-		return
-	var s := target_h / cur_h
-	root.scale = Vector3.ONE * s
-	var cx := (total_min.x + total_max.x) * 0.5 * s
-	var cz := (total_min.z + total_max.z) * 0.5 * s
-	root.position = Vector3(-cx, -total_min.y * s, -cz)
+func _detail_segment(parent: Node3D, a: Vector3, b: Vector3, radius: float, mat: Material, layer: int) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = maxf(a.distance_to(b), 0.001)
+	mesh.radial_segments = 14
+	mesh.rings = 2
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.layers = layer
+	mi.transform = Transform3D(Util.basis_y(b - a), (a + b) * 0.5)
+	parent.add_child(mi)
+	return mi
 
 
-func _find_first_model_in_dir(dir_path: String) -> String:
-	var da := DirAccess.open(dir_path)
-	if da == null:
-		return ""
-	da.list_dir_begin()
-	var fn := da.get_next()
-	var found := ""
-	while fn != "":
-		if not da.current_is_dir() and not fn.ends_with(".import"):
-			var low := fn.to_lower()
-			if low.ends_with(".fbx") or low.ends_with(".glb") or low.ends_with(".gltf"):
-				found = dir_path.path_join(fn)
-				break
-		fn = da.get_next()
-	da.list_dir_end()
-	return found
+func _build_head(head: Node3D, layer: int, skin: Material, dark: Material, trim: Material, helmet: Material, lens: Material, scarf: Material, patch: Material) -> void:
+	_detail_capsule(head, 0.055, 0.16, Vector3(0, -0.065, 0), skin, layer)
+	_detail_sphere(head, 0.105, Vector3(0, 0.105, 0), Vector3(0.91, 1.08, 0.88), skin, layer)
+	_detail_sphere(head, 0.026, Vector3(-0.096, 0.105, 0.0), Vector3.ONE, skin, layer, 20)
+	_detail_sphere(head, 0.026, Vector3(0.096, 0.105, 0.0), Vector3.ONE, skin, layer, 20)
 
-
-func _extract_first_anim(fbx_path: String) -> Animation:
-	if not ResourceLoader.exists(fbx_path):
-		return null
-	var sc: PackedScene = load(fbx_path)
-	if sc == null:
-		return null
-	var inst := sc.instantiate()
-	var aps := inst.find_children("*", "AnimationPlayer", true, false)
-	var result: Animation = null
-	if aps.size() > 0:
-		var ap := aps[0] as AnimationPlayer
-		for aname in ap.get_animation_list():
-			if str(aname) != "RESET":
-				result = ap.get_animation(aname).duplicate()
-				break
-	inst.queue_free()
-	return result
-
-
-func _norm_bone(bname: String) -> String:
-	var s := bname.to_lower()
-	var colon := s.rfind(":")
-	if colon != -1:
-		s = s.substr(colon + 1)
-	s = s.replace("mixamorig", "").replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
-	return s
-
-
-func _build_bone_map(skel: Skeleton3D) -> Dictionary:
-	var map := {}
-	if skel == null:
-		return map
-	for i in skel.get_bone_count():
-		var bn := skel.get_bone_name(i)
-		map[_norm_bone(bn)] = bn
-	return map
-
-
-func _remap_anim_paths(anim: Animation, target_skel: Skeleton3D, anim_player_root: Node) -> int:
-	if anim == null or target_skel == null or anim_player_root == null:
-		return 0
-	var skel_rel_path := str(anim_player_root.get_path_to(target_skel))
-	var bmap := _build_bone_map(target_skel)
-	var matched := 0
-	for i in range(anim.get_track_count() - 1, -1, -1):
-		var tp := anim.track_get_path(i)
-		var sub := str(tp.get_concatenated_subnames())
-		if sub != "":
-			var key := _norm_bone(sub)
-			# Удаляем трек масштаба/позиции корневой кости, чтобы анимация не ломала рост 1.8м и не уводила модель
-			if anim.track_get_type(i) == Animation.TYPE_SCALE_3D:
-				anim.remove_track(i)
-				continue
-			if bmap.has(key):
-				anim.track_set_path(i, NodePath(skel_rel_path + ":" + str(bmap[key])))
-				matched += 1
-			elif target_skel.find_bone(sub) != -1:
-				anim.track_set_path(i, NodePath(skel_rel_path + ":" + sub))
-				matched += 1
-			else:
-				anim.remove_track(i)
-		else:
-			anim.remove_track(i)
-	return matched
-
-
-func _setup_custom_soldier(base_dir: String) -> bool:
-	var model_path := _find_first_model_in_dir(base_dir)
-	if model_path == "" or not ResourceLoader.exists(model_path):
-		model_path = ANIM_DIR.path_join(ANIM_FILES["walk"])
-		if not ResourceLoader.exists(model_path):
-			return false
-
-	var sc: PackedScene = load(model_path)
-	if sc == null:
-		return false
-	custom_mesh = sc.instantiate()
-	custom_mesh.name = "CustomSoldierMesh"
-	custom_mesh.rotation_degrees.y = 180.0
-	model.add_child(custom_mesh)
-	_clean_and_fit_soldier(custom_mesh, 1.8)
-	_apply_folder_textures(custom_mesh, base_dir)
-	_apply_layer_recursive(custom_mesh, model_layer)
-
-	var skel: Skeleton3D = null
-	var skels := custom_mesh.find_children("*", "Skeleton3D", true, false)
-	if skels.size() > 0:
-		skel = skels[0] as Skeleton3D
-		var bone_name := ""
-		for candidate in ["mixamorig:RightHand", "mixamorig_RightHand", "mixamorigRightHand", "RightHand", "hand_r", "Hand_R", "R_Hand"]:
-			if skel.find_bone(candidate) != -1:
-				bone_name = candidate
-				break
-		if bone_name == "":
-			for bi in skel.get_bone_count():
-				var bn := skel.get_bone_name(bi)
-				var low := bn.to_lower()
-				if ("righthand" in low) or ("hand" in low and ("_r" in low or ".r" in low or "right" in low)):
-					bone_name = bn
-					break
-		if bone_name != "":
-			hand_attach = BoneAttachment3D.new()
-			hand_attach.name = "RightHandAttach"
-			hand_attach.bone_name = bone_name
-			skel.add_child(hand_attach)
-
-	var existing_aps := custom_mesh.find_children("*", "AnimationPlayer", true, false)
-	if existing_aps.size() > 0:
-		anim_player = existing_aps[0] as AnimationPlayer
+	if team == 0:
+		# Спецназ: баллистический шлем, рельсы, защитные очки и балаклава.
+		_detail_sphere(head, 0.145, Vector3(0, 0.225, 0.015), Vector3(1.04, 0.72, 1.08), helmet, layer, 32)
+		_detail_box(head, Vector3(0.265, 0.026, 0.07), Vector3(0, 0.185, -0.105), trim, layer)
+		_detail_box(head, Vector3(0.205, 0.045, 0.025), Vector3(0, 0.135, -0.103), lens, layer)
+		for side in [-1.0, 1.0]:
+			var sx := float(side)
+			_detail_sphere(head, 0.034, Vector3(sx * 0.069, 0.135, -0.102), Vector3(1.0, 0.82, 0.42), lens, layer, 20)
+			_detail_box(head, Vector3(0.018, 0.075, 0.12), Vector3(sx * 0.132, 0.14, 0.005), dark, layer)
+			_detail_sphere(head, 0.033, Vector3(sx * 0.12, 0.09, 0.015), Vector3.ONE, dark, layer, 20)
+			_detail_box(head, Vector3(0.022, 0.018, 0.12), Vector3(sx * 0.13, 0.20, 0.0), trim, layer)
+		_detail_box(head, Vector3(0.065, 0.055, 0.055), Vector3(0, 0.19, -0.16), dark, layer)
+		_detail_cylinder(head, 0.014, 0.065, Vector3(0, 0.225, -0.19), trim, layer, true)
+		_detail_sphere(head, 0.018, Vector3(0, 0.225, -0.225), Vector3(1.0, 1.0, 0.45), lens, layer, 20)
+		_detail_sphere(head, 0.092, Vector3(0, 0.035, -0.055), Vector3(1.02, 0.72, 0.78), dark, layer)
+		_detail_box(head, Vector3(0.16, 0.035, 0.028), Vector3(0, 0.095, -0.105), trim, layer)
+		_detail_box(head, Vector3(0.08, 0.022, 0.012), Vector3(0, 0.115, -0.124), patch, layer)
 	else:
-		anim_player = AnimationPlayer.new()
-		anim_player.name = "SoldierAnimPlayer"
-		custom_mesh.add_child(anim_player)
-
-	var ap_root := anim_player.get_node_or_null(anim_player.root_node)
-	if ap_root == null:
-		ap_root = anim_player.get_parent()
-
-	var lib := AnimationLibrary.new()
-	var loaded_any := false
-	for key in ANIM_FILES.keys():
-		var anim_path := base_dir.path_join(ANIM_FILES[key])
-		if not ResourceLoader.exists(anim_path):
-			anim_path = ANIM_DIR.path_join(ANIM_FILES[key])
-		var anim := _extract_first_anim(anim_path)
-		if anim != null:
-			var m_count := _remap_anim_paths(anim, skel, ap_root)
-			if m_count >= 5:
-				if key in ["walk", "walk_back", "run"]:
-					anim.loop_mode = Animation.LOOP_LINEAR
-				else:
-					anim.loop_mode = Animation.LOOP_NONE
-				lib.add_animation(key, anim)
-				loaded_any = true
-
-	if loaded_any:
-		if anim_player.has_animation_library(""):
-			anim_player.remove_animation_library("")
-		anim_player.add_animation_library("", lib)
-		has_valid_anims = true
-	elif anim_player.get_animation_list().size() > 0:
-		for aname in anim_player.get_animation_list():
-			if str(aname) != "RESET":
-				anim_player.play(aname)
-				has_valid_anims = true
-				break
-
-	# Если у модели нет совместимых костей Mixamo и она осталась в Т-позе — сгибаем руки вниз, чтобы не стояла крестом
-	if not has_valid_anims and skel != null:
-		_relax_tpose(skel)
-
-	return true
-
-
-func _relax_tpose(skel: Skeleton3D) -> void:
-	for bi in skel.get_bone_count():
-		var low := _norm_bone(skel.get_bone_name(bi))
-		if low in ["leftarm", "upperarml", "lupperarm", "arml"]:
-			skel.set_bone_pose_rotation(bi, skel.get_bone_pose_rotation(bi) * Quaternion(Vector3.FORWARD, deg_to_rad(65.0)))
-		elif low in ["rightarm", "upperarmr", "rupperarm", "armr"]:
-			skel.set_bone_pose_rotation(bi, skel.get_bone_pose_rotation(bi) * Quaternion(Vector3.FORWARD, deg_to_rad(-65.0)))
+		# Противник: тканевая намотка, шарф-маска и открытая полоса глаз.
+		_detail_sphere(head, 0.145, Vector3(0, 0.22, 0.018), Vector3(1.04, 0.82, 1.08), scarf, layer, 32)
+		_detail_sphere(head, 0.116, Vector3(0, 0.145, -0.012), Vector3(1.02, 0.58, 0.92), scarf, layer, 28)
+		_detail_box(head, Vector3(0.205, 0.032, 0.028), Vector3(0, 0.155, -0.098), trim, layer)
+		_detail_sphere(head, 0.088, Vector3(0, 0.045, -0.07), Vector3(1.04, 0.76, 0.7), dark, layer)
+		_detail_box(head, Vector3(0.18, 0.052, 0.025), Vector3(0, 0.105, -0.112), scarf, layer)
+		_detail_box(head, Vector3(0.18, 0.018, 0.016), Vector3(0, 0.145, -0.116), dark, layer)
+		for side in [-1.0, 1.0]:
+			var sx := float(side)
+			_detail_sphere(head, 0.012, Vector3(sx * 0.035, 0.146, -0.125), Vector3(1.0, 0.8, 0.45), skin, layer, 16)
+			_detail_segment(head, Vector3(sx * 0.09, 0.18, 0.02), Vector3(sx * 0.13, 0.075, -0.015), 0.025, scarf, layer)
+		_detail_sphere(head, 0.024, Vector3(0.115, 0.2, 0.02), Vector3(1.0, 1.0, 0.7), patch, layer, 18)
 
 
 func build_model() -> void:
-	var L := model_layer
+	var layer := model_layer
 	model = Node3D.new()
-	model.name = "Model"
+	model.name = "ProceduralSoldier"
 	add_child(model)
 
-	var dir_path: String = SOLDIER_DIRS[clampi(team, 0, 1)]
-	var has_custom := _setup_custom_soldier(dir_path)
+	var cloth: Material = Mats.uniform(team)
+	var skin := Mats.flat(skin_col, 0.78, 0.0)
+	var dark: Material
+	var vest: Material
+	var plate: Material
+	var plate_edge: Material
+	var pouch: Material
+	var pouch_lid: Material
+	var strap: Material
+	var helmet: Material
+	var scarf: Material
+	var boot: Material
+	var rubber: Material
+	var metal: Material
+	var lens: Material
+	var patch: Material
+	var accent: Material
 
-	var uni := Mats.uniform(team)
-	var vest_c := Color(0.1, 0.11, 0.12) if team == 0 else Color(0.27, 0.24, 0.17)
-	var vest := Mats.flat(vest_c, 0.8, 0.0)
-	var plate := Mats.flat(vest_c.lightened(0.08), 0.6, 0.1)
-	var black := Mats.flat(Color(0.04, 0.04, 0.045), 0.7, 0.0)
-	var skin := Mats.flat(skin_col, 0.65, 0.0)
-	var helmet_c := Color(0.08, 0.1, 0.14) if team == 0 else Color(0.3, 0.3, 0.2)
-	var helmet := Mats.flat(helmet_c, 0.5, 0.1)
-	var boot := Mats.flat(Color(0.07, 0.06, 0.05), 0.8, 0.0)
-	var glass := Mats.flat(Color(0.5, 0.35, 0.1, 0.8), 0.05, 0.5)
-
-	var pelvis := _pivot(model, Vector3(0, 0.95, 0), "pelvis")
-	Util.box(pelvis, Vector3(0.36, 0.22, 0.22), Vector3.ZERO, uni, L)
-	Util.box(pelvis, Vector3(0.38, 0.05, 0.24), Vector3(0, 0.08, 0), black, L)
-	Util.box(pelvis, Vector3(0.09, 0.14, 0.06), Vector3(0.2, -0.04, -0.02), black, L)
-
-	var torso := _pivot(pelvis, Vector3(0, 0.12, 0), "torso")
-	Util.box(torso, Vector3(0.4, 0.5, 0.24), Vector3(0, 0.27, 0), uni, L)
-	Util.box(torso, Vector3(0.45, 0.4, 0.29), Vector3(0, 0.3, 0), vest, L)
-	Util.box(torso, Vector3(0.32, 0.3, 0.04), Vector3(0, 0.34, -0.16), plate, L)
-	for i in 3:
-		Util.box(torso, Vector3(0.09, 0.13, 0.06), Vector3(-0.11 + 0.11 * i, 0.1, -0.17), vest, L)
-	Util.box(torso, Vector3(0.34, 0.4, 0.14), Vector3(0, 0.32, 0.21), vest, L)
-	Util.box(torso, Vector3(0.1, 0.04, 0.3), Vector3(0.2, 0.5, 0), vest, L)
-	Util.box(torso, Vector3(0.1, 0.04, 0.3), Vector3(-0.2, 0.5, 0), vest, L)
 	if team == 0:
-		Util.box(torso, Vector3(0.14, 0.05, 0.005), Vector3(0, 0.45, -0.185), Mats.flat(Color(0.9, 0.9, 0.9), 0.5), L)
+		# Спецназ: тёмный камуфляж, бронеплиты, баллистический шлем.
+		dark = Mats.flat(Color(0.025, 0.033, 0.043), 0.9)
+		vest = Mats.flat(Color(0.055, 0.071, 0.088), 0.82)
+		plate = Mats.flat(Color(0.095, 0.12, 0.145), 0.68, 0.08)
+		plate_edge = Mats.flat(Color(0.16, 0.19, 0.21), 0.62, 0.12)
+		pouch = Mats.flat(Color(0.045, 0.058, 0.07), 0.9)
+		pouch_lid = Mats.flat(Color(0.085, 0.105, 0.12), 0.85)
+		strap = Mats.flat(Color(0.12, 0.145, 0.16), 0.92)
+		helmet = Mats.flat(Color(0.055, 0.075, 0.095), 0.58, 0.08)
+		scarf = Mats.flat(Color(0.035, 0.045, 0.052), 0.95)
+		boot = Mats.flat(Color(0.025, 0.03, 0.035), 0.82)
+		rubber = Mats.flat(Color(0.012, 0.016, 0.02), 0.98)
+		metal = Mats.flat(Color(0.17, 0.19, 0.21), 0.38, 0.72)
+		lens = Mats.flat(Color(0.025, 0.11, 0.13), 0.18, 0.42)
+		patch = Mats.flat(Color(0.08, 0.28, 0.42), 0.76)
+		accent = Mats.flat(Color(0.74, 0.78, 0.72), 0.72)
 	else:
-		Util.box(torso, Vector3(0.1, 0.1, 0.005), Vector3(0.12, 0.42, -0.185), Mats.flat(Color(0.7, 0.1, 0.1), 0.6), L)
+		# Противник: песочно-оливковая одежда, разгрузка и тканевая намотка.
+		dark = Mats.flat(Color(0.075, 0.071, 0.055), 0.94)
+		vest = Mats.flat(Color(0.145, 0.14, 0.105), 0.9)
+		plate = Mats.flat(Color(0.205, 0.19, 0.14), 0.82)
+		plate_edge = Mats.flat(Color(0.29, 0.26, 0.19), 0.78)
+		pouch = Mats.flat(Color(0.17, 0.155, 0.11), 0.94)
+		pouch_lid = Mats.flat(Color(0.23, 0.205, 0.15), 0.92)
+		strap = Mats.flat(Color(0.12, 0.115, 0.083), 0.95)
+		helmet = Mats.flat(Color(0.25, 0.22, 0.15), 0.86)
+		scarf = Mats.flat(Color(0.34, 0.25, 0.17), 0.96)
+		boot = Mats.flat(Color(0.09, 0.075, 0.052), 0.9)
+		rubber = Mats.flat(Color(0.035, 0.032, 0.025), 0.98)
+		metal = Mats.flat(Color(0.22, 0.2, 0.15), 0.52, 0.55)
+		lens = Mats.flat(Color(0.045, 0.065, 0.052), 0.3, 0.22)
+		patch = Mats.flat(Color(0.34, 0.12, 0.075), 0.9)
+		accent = Mats.flat(Color(0.55, 0.45, 0.3), 0.85)
 
+	# Таз, пояс и подсумки на бёдрах.
+	var pelvis := _pivot(model, Vector3(0, 0.95, 0), "pelvis")
+	_detail_capsule(pelvis, 0.185, 0.34, Vector3.ZERO, cloth, layer)
+	_detail_box(pelvis, Vector3(0.39, 0.075, 0.27), Vector3(0, 0.015, 0), strap, layer)
+	_detail_box(pelvis, Vector3(0.075, 0.065, 0.025), Vector3(0, 0.015, -0.145), metal, layer)
+	_detail_box(pelvis, Vector3(0.13, 0.075, 0.045), Vector3(-0.18, -0.005, -0.04), pouch, layer)
+	_detail_box(pelvis, Vector3(0.13, 0.075, 0.045), Vector3(0.18, -0.005, -0.04), pouch, layer)
+	_detail_box(pelvis, Vector3(0.1, 0.13, 0.095), Vector3(-0.22, -0.015, 0.035), pouch, layer)
+	_detail_box(pelvis, Vector3(0.1, 0.13, 0.095), Vector3(0.22, -0.015, 0.035), pouch, layer)
+
+	# Корпус с объёмным бронежилетом и фронтальной плитой.
+	var torso := _pivot(pelvis, Vector3(0, 0.12, 0), "torso")
+	_detail_capsule(torso, 0.215, 0.67, Vector3(0, 0.27, 0), cloth, layer)
+	_detail_sphere(torso, 0.205, Vector3(0, 0.29, -0.055), Vector3(1.06, 1.0, 0.78), vest, layer)
+	_detail_sphere(torso, 0.175, Vector3(0, 0.3, -0.19), Vector3(1.02, 1.12, 0.31), plate, layer)
+	_detail_box(torso, Vector3(0.32, 0.32, 0.025), Vector3(0, 0.31, -0.226), plate_edge, layer)
+	_detail_box(torso, Vector3(0.29, 0.29, 0.025), Vector3(0, 0.31, -0.245), plate, layer)
+	_detail_segment(torso, Vector3(-0.19, 0.53, -0.11), Vector3(-0.13, 0.43, -0.22), 0.021, strap, layer)
+	_detail_segment(torso, Vector3(0.19, 0.53, -0.11), Vector3(0.13, 0.43, -0.22), 0.021, strap, layer)
+	for row in 3:
+		var y := 0.18 + float(row) * 0.085
+		_detail_box(torso, Vector3(0.285, 0.012, 0.012), Vector3(0, y, -0.265), strap, layer)
+	for i in 3:
+		var x := -0.105 + float(i) * 0.105
+		_detail_box(torso, Vector3(0.082, 0.105, 0.052), Vector3(x, 0.17, -0.27), pouch, layer)
+		_detail_box(torso, Vector3(0.085, 0.035, 0.057), Vector3(x, 0.225, -0.276), pouch_lid, layer)
+		_detail_sphere(torso, 0.009, Vector3(x, 0.226, -0.307), Vector3(1, 1, 0.55), metal, layer, 16)
+	_detail_box(torso, Vector3(0.095, 0.13, 0.055), Vector3(-0.145, 0.015, -0.235), pouch_lid, layer)
+	_detail_box(torso, Vector3(0.095, 0.13, 0.055), Vector3(0.145, 0.015, -0.235), pouch_lid, layer)
+	_detail_box(torso, Vector3(0.12, 0.11, 0.035), Vector3(0, -0.005, -0.27), pouch, layer)
+
+	# Рюкзак, аптечка, радиостанция, антенна и подсумок на спине.
+	_detail_box(torso, Vector3(0.27, 0.34, 0.12), Vector3(0, 0.31, 0.205), vest, layer)
+	_detail_box(torso, Vector3(0.22, 0.11, 0.13), Vector3(0, 0.49, 0.205), pouch_lid, layer)
+	_detail_box(torso, Vector3(0.11, 0.14, 0.07), Vector3(-0.17, 0.36, 0.14), pouch, layer)
+	_detail_box(torso, Vector3(0.075, 0.13, 0.07), Vector3(0.205, 0.39, 0.09), dark, layer)
+	_detail_segment(torso, Vector3(0.19, 0.47, 0.09), Vector3(0.22, 0.59, 0.08), 0.006, metal, layer)
+	_detail_box(torso, Vector3(0.075, 0.03, 0.012), Vector3(-0.17, 0.365, -0.19), accent, layer)
+
+	# Голова с разной экипировкой двух игровых фракций.
 	var head := _pivot(torso, Vector3(0, 0.55, 0), "head")
-	Util.cyl(head, 0.05, 0.1, Vector3(0, 0.03, 0), skin, L)
-	var hs := Util.sphere(head, 0.105, Vector3(0, 0.14, 0), skin, L)
-	hs.scale = Vector3(0.9, 1.08, 1.0)
-	var hd := Util.sphere(head, 0.135, Vector3(0, 0.165, 0.005), helmet, L, true)
-	hd.scale = Vector3(1.0, 1.1, 1.08)
-	Util.box(head, Vector3(0.27, 0.025, 0.05), Vector3(0, 0.165, -0.13), helmet, L)
-	Util.box(head, Vector3(0.05, 0.05, 0.05), Vector3(0, 0.25, -0.1), black, L)
-	Util.box(head, Vector3(0.22, 0.05, 0.05), Vector3(0, 0.135, -0.1), glass, L)
-	Util.box(head, Vector3(0.2, 0.085, 0.18), Vector3(0, 0.065, -0.015), black, L)
-	Util.box(head, Vector3(0.015, 0.06, 0.1), Vector3(0.125, 0.12, 0.0), black, L)
-	Util.box(head, Vector3(0.015, 0.06, 0.1), Vector3(-0.125, 0.12, 0.0), black, L)
+	_build_head(head, layer, skin, dark, strap, helmet, lens, scarf, patch)
 
+	# Руки с отдельными плечами, налокотниками, перчатками и пальцами.
 	for side in [-1.0, 1.0]:
-		var sn := "l" if side < 0 else "r"
-		var up := _pivot(torso, Vector3(side * 0.27, 0.46, 0), "up_" + sn)
-		Util.capsule(up, 0.065, 0.36, Vector3(0, -0.14, 0), uni, L)
-		Util.box(up, Vector3(0.14, 0.1, 0.14), Vector3(0, 0.0, 0), vest, L)
-		var fore := _pivot(up, Vector3(0, -0.28, 0), "fore_" + sn)
-		Util.capsule(fore, 0.055, 0.32, Vector3(0, -0.13, 0), uni, L)
-		Util.box(fore, Vector3(0.1, 0.07, 0.1), Vector3(0, 0.0, 0.0), black, L)
-		Util.sphere(fore, 0.058, Vector3(0, -0.29, 0), black, L)
-		var th := _pivot(pelvis, Vector3(side * 0.1, -0.08, 0), "thigh_" + sn)
-		Util.capsule(th, 0.09, 0.52, Vector3(0, -0.21, 0), uni, L)
-		var sh := _pivot(th, Vector3(0, -0.45, 0), "shin_" + sn)
-		Util.capsule(sh, 0.07, 0.48, Vector3(0, -0.2, 0), uni, L)
-		Util.box(sh, Vector3(0.12, 0.12, 0.1), Vector3(0, 0.0, -0.06), black, L)
-		Util.box(sh, Vector3(0.11, 0.12, 0.29), Vector3(0, -0.37, -0.05), boot, L)
-		Util.box(sh, Vector3(0.1, 0.15, 0.1), Vector3(0, -0.3, 0.0), boot, L)
+		var sx := float(side)
+		var sn := "l" if sx < 0.0 else "r"
+		var up := _pivot(torso, Vector3(sx * 0.27, 0.46, 0), "up_" + sn)
+		_detail_capsule(up, 0.073, 0.39, Vector3(0, -0.14, 0), cloth, layer)
+		_detail_sphere(up, 0.092, Vector3(0, -0.025, 0), Vector3(1.12, 0.66, 1.0), vest, layer)
+		_detail_sphere(up, 0.068, Vector3(sx * 0.025, -0.17, -0.006), Vector3(1.08, 0.74, 0.78), plate, layer)
+		_detail_box(up, Vector3(0.092, 0.073, 0.012), Vector3(sx * 0.055, -0.055, -0.071), patch, layer)
+		_detail_box(up, Vector3(0.055, 0.014, 0.014), Vector3(sx * 0.055, -0.055, -0.08), accent, layer)
 
-	if has_custom and custom_mesh != null:
-		for child in model.find_children("*", "MeshInstance3D", true, false):
-			if child != custom_mesh and not custom_mesh.is_ancestor_of(child):
-				child.visible = false
+		var fore := _pivot(up, Vector3(0, -0.28, 0), "fore_" + sn)
+		_detail_capsule(fore, 0.058, 0.34, Vector3(0, -0.13, 0), cloth, layer)
+		_detail_sphere(fore, 0.067, Vector3(0, -0.16, -0.035), Vector3(1.0, 1.16, 0.68), plate, layer)
+		_detail_box(fore, Vector3(0.095, 0.055, 0.035), Vector3(0, -0.045, -0.018), strap, layer)
+		_detail_sphere(fore, 0.059, Vector3(0, -0.292, -0.006), Vector3(1.04, 0.9, 0.9), dark, layer)
+		for finger in 4:
+			var fx := -0.034 + float(finger) * 0.023
+			_detail_capsule(fore, 0.009, 0.065, Vector3(fx, -0.335, -0.027), rubber, layer)
+
+	# Ноги в камуфляже: карго-карманы, наколенники, берцы и шнуровка.
+	for side in [-1.0, 1.0]:
+		var sx := float(side)
+		var sn := "l" if sx < 0.0 else "r"
+		var thigh := _pivot(pelvis, Vector3(sx * 0.105, -0.08, 0), "thigh_" + sn)
+		_detail_capsule(thigh, 0.096, 0.53, Vector3(0, -0.205, 0), cloth, layer)
+		_detail_box(thigh, Vector3(0.10, 0.14, 0.08), Vector3(sx * 0.072, -0.16, -0.035), pouch, layer)
+		_detail_box(thigh, Vector3(0.105, 0.025, 0.086), Vector3(sx * 0.072, -0.095, -0.08), pouch_lid, layer)
+		_detail_sphere(thigh, 0.009, Vector3(sx * 0.072, -0.096, -0.126), Vector3(1, 1, 0.5), metal, layer, 14)
+		_detail_sphere(thigh, 0.085, Vector3(0, -0.365, -0.065), Vector3(1.0, 0.7, 0.42), plate_edge, layer)
+		_detail_box(thigh, Vector3(0.125, 0.105, 0.035), Vector3(0, -0.36, -0.105), plate, layer)
+
+		var shin := _pivot(thigh, Vector3(0, -0.45, 0), "shin_" + sn)
+		_detail_capsule(shin, 0.071, 0.48, Vector3(0, -0.19, 0), cloth, layer)
+		_detail_box(shin, Vector3(0.105, 0.14, 0.045), Vector3(0, -0.16, -0.065), plate, layer)
+		_detail_box(shin, Vector3(0.11, 0.018, 0.05), Vector3(0, -0.105, -0.087), strap, layer)
+		_detail_sphere(shin, 0.075, Vector3(0, -0.345, -0.018), Vector3(1.0, 0.72, 1.15), boot, layer)
+		_detail_box(shin, Vector3(0.14, 0.105, 0.29), Vector3(0, -0.375, -0.075), boot, layer)
+		_detail_box(shin, Vector3(0.145, 0.025, 0.3), Vector3(0, -0.435, -0.075), rubber, layer)
+		_detail_box(shin, Vector3(0.105, 0.035, 0.035), Vector3(0, -0.32, -0.225), plate_edge, layer)
+		for lace in 3:
+			var ly := -0.345 - float(lace) * 0.018
+			_detail_segment(shin, Vector3(-0.036, ly, -0.228), Vector3(0.036, ly - 0.006, -0.228), 0.0045, metal, layer)
+
+	# Несколько вариантов дополнительного снаряжения для силуэтного разнообразия.
+	var variant := randi() % 3
+	if variant == 0:
+		_detail_box(torso, Vector3(0.08, 0.12, 0.07), Vector3(0.205, 0.08, -0.12), pouch, layer)
+	elif variant == 1:
+		_detail_cylinder(torso, 0.028, 0.12, Vector3(-0.22, 0.18, 0.02), metal, layer)
+		_detail_box(torso, Vector3(0.09, 0.055, 0.035), Vector3(-0.19, 0.44, -0.19), accent, layer)
+	else:
+		_detail_box(torso, Vector3(0.075, 0.13, 0.07), Vector3(0.21, 0.18, 0.12), pouch_lid, layer)
+		_detail_sphere(torso, 0.018, Vector3(0.21, 0.25, 0.08), Vector3.ONE, metal, layer, 16)
+
 
 
 func equip(i: int) -> void:
@@ -527,17 +370,10 @@ func equip(i: int) -> void:
 	var id := weapons[cur]
 	var d: Dictionary = Weapons.DATA[id]
 	weapon_node = Weapons.build(id, model_layer)
-	if hand_attach != null and custom_mesh != null:
-		hand_attach.add_child(weapon_node)
-		var inv_s := 1.0 / maxf(0.0001, custom_mesh.scale.x)
-		weapon_node.scale = Vector3.ONE * inv_s
-		weapon_node.position = Vector3(0.02, 0.08, 0.03) * inv_s
-		weapon_node.rotation_degrees = Vector3(-90.0, 180.0, 0.0)
-	else:
-		var torso: Node3D = parts["torso"]
-		torso.add_child(weapon_node)
-		weapon_node.position = d["wpos"]
-		_aim_arms(d)
+	var torso: Node3D = parts["torso"]
+	torso.add_child(weapon_node)
+	weapon_node.position = d["wpos"]
+	_aim_arms(d)
 	muzzle = weapon_node.get_node("Muzzle")
 	_make_flash()
 	on_equipped()
@@ -667,19 +503,7 @@ func apply_motion(delta: float, wish: Vector3, spd: float, accel := 45.0) -> voi
 	speed_h = Vector3(velocity.x, 0, velocity.z).length()
 
 
-func _play_mixamo(aname: String, speed_scale := 1.0, force_restart := false) -> void:
-	if anim_player == null or not anim_player.has_animation(aname):
-		return
-	if cur_anim != aname or force_restart:
-		cur_anim = aname
-		anim_player.play(aname, 0.15, speed_scale)
-	else:
-		anim_player.speed_scale = speed_scale
-
-
 func get_head_hit_duration() -> float:
-	if anim_player != null and anim_player.has_animation("hit_head"):
-		return anim_player.get_animation("hit_head").length
 	return 0.65
 
 
@@ -698,26 +522,7 @@ func animate(delta: float) -> void:
 	(parts["torso"] as Node3D).rotation.x = clampf(pitch, -1.0, 1.0) * 0.8
 	(parts["pelvis"] as Node3D).rotation.z = sin(phase) * 0.03 * amp
 
-	if anim_player != null and alive and anim_player.has_animation("walk"):
-		if head_hit_lock_t > 0.0:
-			pass
-		elif speed_h > 4.6:
-			_play_mixamo("run", clampf(speed_h / 6.2, 0.85, 1.35))
-		elif speed_h > 0.25:
-			var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
-			var move_dir := Vector3(velocity.x, 0.0, velocity.z).normalized()
-			if fwd.dot(move_dir) < -0.25:
-				_play_mixamo("walk_back", clampf(speed_h / 3.0, 0.75, 1.3))
-			else:
-				_play_mixamo("walk", clampf(speed_h / 3.5, 0.75, 1.3))
-		else:
-			if cur_anim != "walk":
-				_play_mixamo("walk", 0.0)
-			else:
-				anim_player.speed_scale = 0.0
-	elif custom_mesh != null and not has_valid_anims and alive:
-		# Лёгкое покачивание корпуса при ходьбе, если у Sketchfab-модели нет костей Mixamo
-		custom_mesh.position.y = absf(sin(phase)) * 0.03 * amp
+	# Движение персонажа задаётся процедурными pivot-узлами выше.
 
 	if is_on_floor() and speed_h > 1.5:
 		step_t -= delta * speed_h
@@ -818,7 +623,6 @@ func take_damage(dmg: float, attacker: Soldier, wid: String, head: bool, dir: Ve
 	if head and health > 0.0:
 		var dur := get_head_hit_duration()
 		head_hit_lock_t = dur
-		_play_mixamo("hit_head", 1.0, true)
 		on_head_damaged(attacker, dmg, dur)
 	on_damaged(attacker, dmg)
 	if health <= 0.0:
@@ -840,8 +644,7 @@ func die(killer: Soldier, wid: String, head: bool, impulse: Vector3) -> void:
 	collision_mask = 0
 	if killer != null:
 		killer.kills += 1
-	if anim_player != null and anim_player.has_animation("die"):
-		_play_mixamo("die", 1.0, true)
+	# Смерть всегда использует процедурный физический рэгдолл.
 	Ragdoll.spawn(self, impulse, head)
 	weapon_node = null
 	muzzle = null

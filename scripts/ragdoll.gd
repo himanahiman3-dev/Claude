@@ -1,6 +1,6 @@
 class_name Ragdoll
 extends RefCounted
-## Превращает модель солдата в физический рэгдолл (RigidBody3D + ConeTwistJoint3D) или проигрывает Mixamo Dying.
+## Физический рэгдолл из процедурно созданных частей бойца.
 
 const MASS := {
 	"pelvis": 12.0, "torso": 20.0, "head": 5.0,
@@ -80,32 +80,6 @@ static func spawn(s: Soldier, impulse: Vector3, head_hit: bool) -> void:
 	root.set_script(load("res://scripts/ragdoll_ctl.gd"))
 	root.add_to_group("round_obj")
 	s.game.add_child(root)
-
-	# Если у бойца есть Mixamo модель с анимацией Dying — оставляем её на земле проигрывать смерть
-	if s.custom_mesh != null and is_instance_valid(s.custom_mesh):
-		var cm := s.custom_mesh
-		cm.reparent(root, true)
-		_apply_layer_recursive(cm, 1)
-		if s.weapon_node != null and is_instance_valid(s.weapon_node):
-			var wb := RigidBody3D.new()
-			wb.collision_layer = 8
-			wb.collision_mask = 1
-			wb.mass = 3.0
-			root.add_child(wb)
-			wb.global_transform = s.weapon_node.global_transform
-			var wcs := CollisionShape3D.new()
-			var bs := BoxShape3D.new()
-			bs.size = Vector3(0.08, 0.2, 0.7)
-			wcs.shape = bs
-			wcs.position = Vector3(0, -0.03, -0.1)
-			wb.add_child(wcs)
-			s.weapon_node.reparent(wb, true)
-			_apply_layer_recursive(s.weapon_node, 1)
-			wb.linear_velocity = s.velocity + Vector3(0, 1.5, 0)
-		if s.model != null:
-			s.model.queue_free()
-			s.model = null
-		return
 
 	var bodies := {}
 	for pname in s.parts.keys():
