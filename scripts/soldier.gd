@@ -106,7 +106,7 @@ func _detail_sphere(parent: Node3D, radius: float, pos: Vector3, scale: Vector3,
 	mesh.radius = radius
 	mesh.height = radius * 2.0
 	mesh.radial_segments = segments
-	mesh.rings = maxi(12, segments / 2)
+	mesh.rings = maxi(12, int(segments / 2))
 	mi.mesh = mesh
 	mi.position = pos
 	mi.scale = scale
