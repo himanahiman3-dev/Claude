@@ -1,0 +1,554 @@
+class_name Game
+extends Node3D
+## Матч 5 на 5: загрузка карты, раунды, боты, эффекты, окружение.
+
+signal back_to_menu
+
+const ROUND_TIME := 150.0
+const FREEZE_TIME := 4.0
+const NAMES_BLUE := ["Hawk", "Viper", "Ghost", "Raven", "Titan", "Cobra", "Echo", "Wolf"]
+const NAMES_RED := ["Bear", "Reaper", "Havoc", "Storm", "Rhino", "Shadow", "Anvil", "Fang"]
+
+var player_weapon := "ak47"
+var player_team := 0
+var quality := 2
+var sens := 1.0
+var map := MapBuilder.new()
+var nav_region: NavigationRegion3D
+var world_root: Node3D
+var hud: Hud
+var player: Player
+var soldiers: Array = [[], []]
+var score := [0, 0]
+var round_no := 0
+var state := "loading"
+var state_t := 0.0
+var round_t := 0.0
+var team_goal := [Vector3.ZERO, Vector3.ZERO]
+var goal_ver := [0, 0]
+var goal_t := [0.0, 0.0]
+var paused := false
+var impacts: Array[Node3D] = []
+var loading_layer: CanvasLayer
+var loading_label: Label
+var debug_t := 0.0
+var shared_enemy := [null, null]
+
+
+func _ready() -> void:
+	_build_loading()
+	_start_async()
+
+
+func _build_loading() -> void:
+	loading_layer = CanvasLayer.new()
+	loading_layer.layer = 20
+	add_child(loading_layer)
+	var bg := ColorRect.new()
+	bg.color = Color(0.02, 0.02, 0.03)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	loading_layer.add_child(bg)
+	loading_label = Label.new()
+	_at(loading_label, Control.PRESET_CENTER, -300, -20, 600, 40)
+	loading_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	loading_label.add_theme_font_size_override("font_size", 28)
+	loading_label.text = "Загрузка карты…"
+	loading_layer.add_child(loading_label)
+
+
+func _at(c: Control, preset: int, x: float, y: float, w: float, h: float) -> void:
+	c.set_anchors_preset(preset as Control.LayoutPreset)
+	c.offset_left = x
+	c.offset_top = y
+	c.offset_right = x + w
+	c.offset_bottom = y + h
+
+
+func _start_async() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Mats.init()
+	_environment()
+	_postfx()
+	world_root = Node3D.new()
+	world_root.name = "World"
+	nav_region = NavigationRegion3D.new()
+	add_child(nav_region)
+	loading_label.text = "Строим карту…"
+	await get_tree().process_frame
+	map.build(nav_region)
+	loading_label.text = "Генерация текстур 2K…"
+	var t0 := Time.get_ticks_msec()
+	while not Mats.is_ready() and Time.get_ticks_msec() - t0 < 25000:
+		loading_label.text = "Генерация текстур 2K… %d%%" % int(Mats.loading_progress() * 100.0)
+		await get_tree().process_frame
+	loading_label.text = "Расчёт навигации для ботов…"
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_bake_nav()
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	hud = Hud.new()
+	add_child(hud)
+	hud.resume_pressed.connect(toggle_pause)
+	hud.menu_pressed.connect(_to_menu)
+	loading_layer.queue_free()
+	await get_tree().physics_frame
+	start_round()
+
+
+func _bake_nav() -> void:
+	var nm := NavigationMesh.new()
+	nm.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
+	nm.geometry_collision_mask = 1
+	nm.cell_size = 0.4
+	nm.cell_height = 0.25
+	nm.agent_radius = 0.4
+	nm.agent_height = 1.75
+	nm.agent_max_climb = 0.25
+	nm.agent_max_slope = 40.0
+	nm.region_min_size = 8.0
+	nm.filter_baking_aabb = AABB(Vector3(-130, -5, -130), Vector3(260, 50, 260))
+	NavigationServer3D.map_set_cell_size(nav_region.get_navigation_map(), 0.4)
+	nav_region.navigation_mesh = nm
+	nav_region.bake_navigation_mesh(false)
+	print("[nav] polygons: ", nav_region.navigation_mesh.get_polygon_count())
+
+
+func _environment() -> void:
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	sm.sky_top_color = Color(0.22, 0.42, 0.78)
+	sm.sky_horizon_color = Color(0.72, 0.78, 0.86)
+	sm.ground_horizon_color = Color(0.62, 0.64, 0.66)
+	sm.ground_bottom_color = Color(0.2, 0.22, 0.2)
+	sm.sun_angle_max = 25.0
+	sky.sky_material = sm
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.75
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_white = 6.0
+	env.glow_enabled = true
+	env.glow_intensity = 0.4
+	env.glow_bloom = 0.04
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.7, 0.76, 0.84)
+	env.fog_density = 0.0012
+	env.fog_sky_affect = 0.25
+	env.ssao_enabled = true
+	env.ssao_radius = 1.2
+	env.ssao_intensity = 2.2
+	env.ssil_enabled = true
+	env.ssil_radius = 3.0
+	env.ssil_intensity = 1.2
+	env.ssr_enabled = true
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.08
+	we.environment = env
+	add_child(we)
+
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-42, -35, 0)
+	sun.light_color = Color(1.0, 0.94, 0.84)
+	sun.light_energy = 1.5
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 180.0
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_bias = 0.02
+	add_child(sun)
+	_sky_dome(sun)
+
+	var vp := get_viewport()
+	vp.msaa_3d = Viewport.MSAA_4X
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+	vp.use_taa = true
+	vp.scaling_3d_scale = 1.0
+
+
+var sky_dome: MeshInstance3D
+
+
+func _sky_dome(sun: DirectionalLight3D) -> void:
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled;
+uniform vec3 sun_dir;
+varying vec3 wdir;
+void vertex() { wdir = normalize((MODEL_MATRIX * vec4(VERTEX, 0.0)).xyz); }
+void fragment() {
+	vec3 d = normalize(wdir);
+	float h = clamp(d.y, 0.0, 1.0);
+	vec3 col = mix(vec3(0.95, 1.0, 1.15), vec3(0.28, 0.5, 0.95), pow(h, 0.5));
+	if (d.y < 0.0) { col = mix(vec3(0.95, 1.0, 1.15), vec3(0.5, 0.55, 0.55), clamp(-d.y * 4.0, 0.0, 1.0)); }
+	float sd = max(dot(d, normalize(sun_dir)), 0.0);
+	col += vec3(1.0, 0.8, 0.5) * (pow(sd, 400.0) * 6.0 + pow(sd, 12.0) * 0.35);
+	vec2 uvc = d.xz / max(d.y + 0.25, 0.05);
+	float cl = sin(uvc.x * 1.7 + 1.3) * sin(uvc.y * 1.3 - 0.4) + sin(uvc.x * 3.9 - uvc.y * 2.7) * 0.5;
+	col = mix(col, vec3(1.1), smoothstep(0.55, 1.2, cl) * 0.45 * smoothstep(0.02, 0.35, d.y));
+	ALBEDO = col;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	m.set_shader_parameter("sun_dir", sun.global_transform.basis.z)
+	sky_dome = MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 420.0
+	sm.height = 840.0
+	sm.radial_segments = 32
+	sm.rings = 16
+	sky_dome.mesh = sm
+	sky_dome.material_override = m
+	sky_dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sky_dome.extra_cull_margin = 16384.0
+	add_child(sky_dome)
+	sun.rotation_degrees = Vector3(-42, -35, 0)
+	m.set_shader_parameter("sun_dir", Basis.from_euler(Vector3(deg_to_rad(-42), deg_to_rad(-35), 0)).z)
+
+
+func _postfx() -> void:
+	if OS.get_cmdline_user_args().has("--nofx"):
+		return
+	var cl := CanvasLayer.new()
+	cl.layer = 1
+	var cr := ColorRect.new()
+	cr.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/bodycam.gdshader")
+	cr.material = mat
+	cl.add_child(cr)
+	add_child(cl)
+
+
+# ------------------------------------------------------------ раунды
+func _clear_round() -> void:
+	for n in get_tree().get_nodes_in_group("round_obj"):
+		n.queue_free()
+	for t in 2:
+		for s in soldiers[t]:
+			if is_instance_valid(s) and s != player:
+				s.queue_free()
+		soldiers[t] = []
+	impacts.clear()
+
+
+func _nav_snap(p: Vector3) -> Vector3:
+	return NavigationServer3D.map_get_closest_point(nav_region.get_navigation_map(), p)
+
+
+func start_round() -> void:
+	round_no += 1
+	_clear_round()
+	var bw := ["ak47", "m4", "ak47", "m4", "shotgun", "pistol"]
+	for t in 2:
+		var spawns: Array[Vector3] = map.blue_spawns if t == 0 else map.red_spawns
+		var names: Array = (NAMES_BLUE if t == 0 else NAMES_RED).duplicate()
+		names.shuffle()
+		var ni := 0
+		for i in 5:
+			var is_pl := (t == player_team and i == 0)
+			var s: Soldier
+			if is_pl:
+				if player == null or not is_instance_valid(player):
+					player = Player.new()
+					player.game = self
+					player.callsign = "ВЫ"
+					add_child(player)
+					var wl := [player_weapon]
+					if player_weapon != "pistol":
+						wl.append("pistol")
+					player.init_soldier(t, wl, true)
+					player.hud = hud
+					player.sens = 0.0022 * sens
+					player.setup_player()
+					hud.on_weapon_changed(player)
+					player.died.connect(_on_died)
+				else:
+					_reset_player()
+				s = player
+			else:
+				var b := Bot.new()
+				b.game = self
+				b.callsign = names[ni]
+				ni += 1
+				add_child(b)
+				b.init_soldier(t, [bw[randi() % bw.size()]], false)
+				b.died.connect(_on_died)
+				s = b
+			var sp := _nav_snap(spawns[i])
+			s.global_position = sp + Vector3(0, 0.1, 0)
+			s.yaw = 0.0 if t == 0 else PI
+			s.pitch = 0.0
+			s.rotation.y = s.yaw
+			s.velocity = Vector3.ZERO
+			s.frozen = true
+			soldiers[t].append(s)
+	state = "freeze"
+	state_t = FREEZE_TIME
+	round_t = ROUND_TIME
+	_pick_goal(0)
+	_pick_goal(1)
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	hud.banner("РАУНД %d" % round_no, "Приготовьтесь…  [WASD] движение  [ЛКМ] огонь  [ПКМ] прицел  [R] перезарядка  [1/2] оружие", FREEZE_TIME)
+	print("[game] round %d started" % round_no)
+
+
+func _reset_player() -> void:
+	var p := player
+	p.alive = true
+	p.health = 100.0
+	p.collision_layer = 2
+	p.collision_mask = 1
+	p.reloading = false
+	p.fire_cd = 0.0
+	p.crouch_t = 0.0
+	p.want_crouch = false
+	for id in p.weapons:
+		p.ammo[id] = int(Weapons.DATA[id]["mag"])
+		p.reserve[id] = int(Weapons.DATA[id]["reserve"])
+	p.model = null
+	p.parts.clear()
+	p.build_model()
+	p.weapon_node = null
+	p.equip(0)
+	p.revive_view()
+
+
+func _on_died(victim: Soldier, killer: Soldier, wid: String, head: bool) -> void:
+	var kn := killer.callsign if killer != null else "—"
+	var kt := killer.team if killer != null else 1 - victim.team
+	hud.add_kill(kn, kt, victim.callsign, victim.team, Weapons.DATA[wid]["name"], head)
+	print("[kill] %s -> %s (%s%s)" % [kn, victim.callsign, wid, ", HEAD" if head else ""])
+	var alive_blue := alive_of(0).size()
+	var alive_red := alive_of(1).size()
+	if state == "live" and (alive_blue == 0 or alive_red == 0):
+		_end_round(0 if alive_red == 0 else 1)
+
+
+func _end_round(winner: int) -> void:
+	state = "ended"
+	state_t = 5.0
+	if winner >= 0:
+		score[winner] += 1
+	var text := "ПОБЕДА" if winner == player_team else ("НИЧЬЯ" if winner < 0 else "ПОРАЖЕНИЕ")
+	var col := "Синие" if winner == 0 else "Красные"
+	hud.banner(text, "Раунд выигрывают: %s   ·   Счёт %d : %d" % [col if winner >= 0 else "—", score[0], score[1]], 4.5)
+	print("[game] round over, winner=", winner, " score=", score)
+
+
+func alive_of(team: int) -> Array:
+	var res: Array = []
+	for s in soldiers[team]:
+		if is_instance_valid(s) and s.alive:
+			res.append(s)
+	return res
+
+
+func enemies_of(team: int) -> Array:
+	return alive_of(1 - team)
+
+
+func notify_shot(shooter: Soldier) -> void:
+	for e in alive_of(1 - shooter.team):
+		if e is Bot and e.global_position.distance_to(shooter.global_position) < 65.0:
+			(e as Bot).hear(shooter.global_position)
+
+
+func share_enemy(team: int, enemy: Soldier) -> void:
+	# напарники узнают о враге
+	for m in alive_of(team):
+		if m is Bot and m.target == null and m.global_position.distance_to(enemy.global_position) < 45.0:
+			(m as Bot).hear(enemy.global_position)
+
+
+func goal_of(team: int) -> Vector3:
+	return team_goal[team]
+
+
+func goal_version_of(team: int) -> int:
+	return goal_ver[team]
+
+
+func _pick_goal(team: int) -> void:
+	var p: Vector3
+	var enemy_side := -1.0 if team == 0 else 1.0
+	if team == player_team and player != null and player.alive and randf() < 0.45:
+		p = player.global_position
+	elif map.pois.size() > 0:
+		var best := map.pois[randi() % map.pois.size()]
+		# предпочитаем точки в сторону противника
+		for k in 3:
+			var c := map.pois[randi() % map.pois.size()]
+			if c.z * enemy_side > best.z * enemy_side:
+				best = c
+		p = best
+	else:
+		p = Vector3.ZERO
+	team_goal[team] = _nav_snap(p)
+	goal_ver[team] += 1
+	goal_t[team] = randf_range(18.0, 30.0)
+
+
+# ------------------------------------------------------------ эффекты (жёлтые трассеры-пиксели отключены)
+func add_tracer(_a: Vector3, _b: Vector3) -> void:
+	pass
+
+
+func add_impact(pos: Vector3, normal: Vector3, flesh: bool) -> void:
+	var p := CPUParticles3D.new()
+	p.emitting = false
+	p.one_shot = true
+	p.amount = 8 if not flesh else 10
+	p.lifetime = 0.5
+	p.explosiveness = 1.0
+	p.direction = normal if normal != Vector3.ZERO else Vector3.UP
+	p.spread = 50.0
+	p.initial_velocity_min = 1.5
+	p.initial_velocity_max = 4.0
+	p.gravity = Vector3(0, -9.0, 0)
+	p.scale_amount_min = 0.5
+	p.scale_amount_max = 1.0
+	var sm := SphereMesh.new()
+	sm.radius = 0.02
+	sm.height = 0.04
+	sm.radial_segments = 4
+	sm.rings = 2
+	p.mesh = sm
+	p.material_override = Mats.flat(Color(0.7, 0.05, 0.05) if flesh else Color(0.75, 0.7, 0.6), 0.9)
+	add_child(p)
+	p.global_position = pos
+	p.restart()
+	var tw := create_tween()
+	tw.tween_interval(1.0)
+	tw.tween_callback(p.queue_free)
+	if not flesh and normal != Vector3.ZERO:
+		var hole := MeshInstance3D.new()
+		var q := QuadMesh.new()
+		q.size = Vector2(0.09, 0.09)
+		hole.mesh = q
+		hole.material_override = Mats.flat(Color(0.02, 0.02, 0.02), 1.0)
+		hole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(hole)
+		hole.global_position = pos + normal * 0.01
+		var up := Vector3.UP if absf(normal.y) < 0.9 else Vector3.RIGHT
+		hole.look_at(pos + normal, up)
+		impacts.append(hole)
+		hole.add_to_group("round_obj")
+		if impacts.size() > 150:
+			var old: Node3D = impacts.pop_front()
+			if is_instance_valid(old):
+				old.queue_free()
+
+
+# ------------------------------------------------------------ цикл
+var _shot_t := 0.0
+var _shot_n := 0
+var _tp_done := false
+var _kt_done := false
+var _kt_t := 0.0
+
+
+func _debug_shots(delta: float) -> void:
+	var a := OS.get_cmdline_user_args()
+	if a.has("--god") and player != null:
+		player.health = 100.0
+		player.collision_layer = 0
+	if _kt_done and a.has("--killtest"):
+		_kt_t += delta
+		if _kt_t > 2.0 and _kt_t < 2.05:
+			for r in get_tree().get_nodes_in_group("round_obj"):
+				if r.name.begins_with("Ragdoll_"):
+					var mx := -1e9
+					for c in r.get_children():
+						if c is RigidBody3D:
+							mx = maxf(mx, c.global_position.y)
+					print("[ragdoll] ", r.name, " maxy=%.1f" % mx)
+	if a.has("--killtest") and state == "live" and not _kt_done:
+		_kt_done = true
+		var n := 0
+		for b in alive_of(1 - player_team):
+			if n < 2:
+				(b as Soldier).take_damage(300.0, player, "ak47", n == 1, Vector3(0, 0.3, -1))
+			n += 1
+	for x in a:
+		if x.begins_with("--tp=") and not _tp_done:
+			_tp_done = true
+			var v := x.substr(5).split(",")
+			player.global_position = Vector3(float(v[0]), 0.2, float(v[1]))
+			if v.size() > 2:
+				player.yaw = float(v[2])
+	for x in a:
+		if x.begins_with("--shot="):
+			_shot_t += delta
+			if _shot_t > 1.5 + _shot_n * 2.5 and state != "loading":
+				_shot_n += 1
+				var img := get_viewport().get_texture().get_image()
+				img.save_png(x.substr(7).replace(".png", "%d.png" % _shot_n))
+				print("[shot] saved ", _shot_n)
+
+
+func _process(delta: float) -> void:
+	if hud == null or state == "loading":
+		return
+	_debug_shots(delta)
+	var cam := get_viewport().get_camera_3d()
+	if sky_dome != null and cam != null:
+		sky_dome.global_position = cam.global_position
+	if get_tree().paused:
+		return
+	if player != null:
+		hud.update_player(player)
+	var ab := alive_of(0).size()
+	var ar := alive_of(1).size()
+	match state:
+		"freeze":
+			state_t -= delta
+			if state_t <= 0.0:
+				state = "live"
+				for t in 2:
+					for s in soldiers[t]:
+						s.frozen = false
+				hud.banner("В БОЙ!", "", 1.2)
+		"live":
+			round_t -= delta
+			for t in 2:
+				goal_t[t] -= delta
+				if goal_t[t] <= 0.0:
+					_pick_goal(t)
+			if round_t <= 0.0:
+				_end_round(0 if ab > ar else (1 if ar > ab else -1))
+		"ended":
+			state_t -= delta
+			if state_t <= 0.0:
+				start_round()
+	hud.set_score(ab, ar, score[0], score[1], round_t, player_team)
+	debug_t += delta
+	if debug_t > 10.0:
+		debug_t = 0.0
+		print("[debug] fps=%d state=%s alive=%d/%d t=%.0f" % [Engine.get_frames_per_second(), state, ab, ar, round_t])
+		if OS.get_cmdline_user_args().has("--verbose-bots"):
+			for t in 2:
+				for s in soldiers[t]:
+					if is_instance_valid(s) and s.alive:
+						print("   bot t%d %s at (%.0f, %.0f) speed %.1f hp %.0f" % [t, s.callsign, s.global_position.x, s.global_position.z, s.speed_h, s.health])
+
+
+func toggle_pause() -> void:
+	paused = not paused
+	get_tree().paused = paused
+	hud.set_pause(paused)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if paused else Input.MOUSE_MODE_CAPTURED
+
+
+func _to_menu() -> void:
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	back_to_menu.emit()
